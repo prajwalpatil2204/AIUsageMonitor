@@ -1,22 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "main-capability",
-  "description": "Capabilities for the dashboard and taskbar overlay windows",
+  "description": "Capabilities for the dashboard and taskbar overlay windows. All window management happens in Rust (not gated by capabilities); the frontend only invokes app commands, listens to events and uses the notification/autostart plugins.",
   "windows": ["main", "overlay"],
   "permissions": [
     "core:default",
-    "core:window:allow-start-dragging",
-    "core:window:allow-set-position",
-    "core:window:allow-set-size",
-    "core:window:show",
-    "core:window:hide",
-    "core:window:allow-set-focus",
-    "core:webview:allow-internal-toggle-devtools",
     "notification:default",
-    "notification:allow-notify",
-    "autostart:default",
-    "autostart:allow-enable",
-    "autostart:allow-disable",
-    "autostart:allow-is-enabled"
+    "autostart:default"
   ]
 }
