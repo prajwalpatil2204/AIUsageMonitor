@@ -58,8 +58,11 @@ impl AppState {
         }
     }
 
+    /// Callers already hold the `db` lock, so settings must be read from the
+    /// borrowed connection; calling `self.settings()` here would re-lock the
+    /// non-reentrant mutex on the same thread and deadlock forever.
     pub fn engine<'a>(&'a self, db: &'a Database) -> Engine<'a> {
-        Engine::new(db, self.settings(), self.env.clone(), &self.http, self.secrets.as_ref())
+        Engine::new(db, AppSettings::load(db), self.env.clone(), &self.http, self.secrets.as_ref())
     }
 }
 
