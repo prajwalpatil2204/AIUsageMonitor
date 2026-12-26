@@ -42,6 +42,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
           Copy-Item target/release/ai-usage-monitor.exe .
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile MicrosoftEdgeWebview2Setup.exe
 
       - name: Build NSIS installer
         shell: pwsh
@@ -55,7 +56,7 @@ jobs:
           Get-ChildItem "$repo\src-tauri\icons" | Select-Object Name, Length
           $nsisArgs = @(
             '-V4',
-            '-DVERSION=1.0.0',
+            '-DVERSION=1.0.1',
             "-DEXE_PATH=$repo\ai-usage-monitor.exe",
             "-DICON_DIR=$repo\src-tauri\icons",
             "-DOUT_DIR=$repo\release",

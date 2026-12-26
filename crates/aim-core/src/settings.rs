@@ -143,7 +143,7 @@ impl Default for AppSettings {
             refresh_interval_secs: DEFAULT_REFRESH_SECS,
             stale_after_secs: DEFAULT_STALE_AFTER_SECS,
             start_with_windows: false,
-            start_minimized: true,
+            start_minimized: false,
             close_to_tray: true,
             theme: Theme::System,
             show_cost_estimates: true,

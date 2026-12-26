@@ -632,6 +632,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Startup failures must be visible: with `windows_subsystem = "windows"`
+    // stderr is discarded, so a silent panic looks like "nothing happened".
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("unexpected error: {info}");
+        append_startup_log(&msg);
+        show_fatal_error(&msg);
+    }));
+    append_startup_log("process starting");
     // Resolve directories before any Tauri machinery so logging works even if
     // the UI fails to start.
     let env = PathEnv::from_process();
@@ -639,8 +647,21 @@ pub fn run() {
     let log_path = aim_core::logging::init_logging(&app_data_dir, "info", false);
 
     let db_path = app_data_dir.join("ai-usage-monitor.db");
-    let db = Database::open(&db_path).expect("failed to open database");
-    db.migrate().expect("failed to run database migrations");
+    let db = match Database::open(&db_path) {
+        Ok(db) => db,
+        Err(e) => {
+            fatal(&format!(
+                "failed to open database at {}: {e}",
+                db_path.display()
+            ));
+            return;
+        }
+    };
+    if let Err(e) = db.migrate() {
+        fatal(&format!("failed to run database migrations: {e}"));
+        return;
+    }
+    append_startup_log("database opened and migrated");
 
     let settings = AppSettings::load(&db);
     let state = Arc::new(AppState {
@@ -728,6 +749,14 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
+                // Tell the user where the app went instead of a black hole.
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("AI Usage Monitor is running")
+                    .body("Hidden to the tray — click the tray icon to open it.")
+                    .show();
+                append_startup_log("start_minimized: window hidden, tray notification shown");
             }
             apply_overlay_settings(&state_for_setup);
 
@@ -748,10 +777,71 @@ pub fn run() {
                     }
                 });
             }
+            append_startup_log("setup complete");
             Ok(())
         });
 
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running AI Usage Monitor");
+    if let Err(e) = builder.run(tauri::generate_context!()) {
+        fatal(&format!("AI Usage Monitor failed to start: {e}"));
+        std::process::exit(1);
+    }
+    append_startup_log("event loop exited");
+}
+
+// ---------------------------------------------------------------------------
+// Startup diagnostics: anything that can kill the app before a window
+// appears must be logged and shown to the user, never swallowed.
+// ---------------------------------------------------------------------------
+
+/// Append-only startup log next to the app data dir; survives even if the
+/// tracing subscriber never initializes.
+fn append_startup_log(message: &str) {
+    use std::io::Write as _;
+    let dir = std::env::var("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("AIUsageMonitor");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup.log"))
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{secs}] {message}");
+    }
+}
+
+/// Native error dialog so startup failures are visible even when built with
+/// `windows_subsystem = "windows"` (stderr is discarded on Windows).
+#[cfg(target_os = "windows")]
+fn show_fatal_error(message: &str) {
+    use std::os::windows::ffi::OsStrExt as _;
+    fn wide(s: &str) -> Vec<u16> {
+        let mut wide: Vec<u16> = std::ffi::OsStr::new(s).encode_wide().collect();
+        wide.push(0);
+        wide
+    }
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            None,
+            windows::core::PCWSTR(wide(message).as_ptr()),
+            windows::core::PCWSTR(wide("AI Usage Monitor").as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_fatal_error(message: &str) {
+    eprintln!("fatal: {message}");
+}
+
+/// Log + surface a fatal startup error.
+fn fatal(message: &str) {
+    append_startup_log(message);
+    show_fatal_error(message);
 }

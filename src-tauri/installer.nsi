@@ -9,7 +9,7 @@ Unicode true
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "1.0.1"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..${PATH_SEP}target${PATH_SEP}x86_64-pc-windows-msvc${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"
@@ -70,6 +70,8 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "MIT License"
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install"
+  ; Stop a running instance so the executable can be replaced.
+  ExecWait 'taskkill /IM "${EXEFILE}" /F'
   SetOutPath "$INSTDIR"
 
   ; Main executable
@@ -91,7 +93,7 @@ Section "Install"
     ExecWait '"$INSTDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install'
     Goto webview_done
 webview_note:
-  DetailPrint "WebView2 runtime not found; it will be offered on first launch."
+  MessageBox MB_ICONINFORMATION "${APPNAME} needs the Microsoft Edge WebView2 runtime, which was not found on this PC.$\nInstall it from https://developer.microsoft.com/microsoft-edge/webview2/ and then run ${APPNAME} again."
 webview_done:
 
   ; Registry: app registration, uninstall entry, autostart placeholder
