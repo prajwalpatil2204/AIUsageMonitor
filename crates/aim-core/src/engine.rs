@@ -569,13 +569,17 @@ mod tests {
         let home = dir.path();
         let day = home.join(".codex").join("sessions").join("2026").join("12").join("25");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(
-            day.join("rollout-a.jsonl"),
-            // Reset epochs are in the future: 2026-12-25T16:00Z (1798214400)
-            // and 2027-01-01T11:00Z (1798801200).
-            "{\"timestamp\":\"2026-12-25T11:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"plan_type\":\"plus\",\"primary\":{\"used_percent\":91,\"window_minutes\":300,\"resets_at\":1798214400},\"secondary\":{\"used_percent\":17,\"window_minutes\":10080,\"resets_at\":1798801200}}}}\n",
-        )
-        .unwrap();
+        // The event is one hour old and both windows reset *after* the event
+        // (primary +5h, secondary +7d), so the fixture is valid whenever the
+        // suite runs — reset epochs must never be hardcoded.
+        let event = chrono::Utc::now() - chrono::Duration::hours(1);
+        let event_s = event.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let primary_reset = (event + chrono::Duration::hours(5)).timestamp();
+        let secondary_reset = (event + chrono::Duration::days(7)).timestamp();
+        let line = format!(
+            "{{\"timestamp\":\"{event_s}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{{\"plan_type\":\"plus\",\"primary\":{{\"used_percent\":91,\"window_minutes\":300,\"resets_at\":{primary_reset}}},\"secondary\":{{\"used_percent\":17,\"window_minutes\":10080,\"resets_at\":{secondary_reset}}}}}}}}}\n"
+        );
+        std::fs::write(day.join("rollout-a.jsonl"), &line).unwrap();
         let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
         let http = MockHttpClient::new();
         let secrets = MemorySecretStore::new();
