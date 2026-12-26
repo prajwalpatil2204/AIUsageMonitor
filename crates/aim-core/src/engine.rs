@@ -1,0 +1,626 @@
+//! The collection engine: runs provider adapters, persists their results, applies
+//! the quota engine and produces notification events.
+//!
+//! This is the single place where "collect → normalise → persist → alert"
+//! happens. It is used identically by the desktop app, the background scheduler
+//! and the headless CLI, which keeps behaviour consistent and testable.
+
+use crate::db::repo::{self, IntegrationUpdate, PersistOutcome, ResetEvent};
+use crate::db::Database;
+use crate::error::Result;
+use crate::notifications::{self, PendingNotification};
+use crate::paths::PathEnv;
+use crate::providers::common::http::HttpClient;
+use crate::providers::{registry, CollectContext, ProviderConfig};
+use crate::quota::{build_overview, QuotaOverview};
+use crate::security::SecretStore;
+use crate::settings::AppSettings;
+use crate::types::*;
+use crate::usage;
+use crate::util_time::now_utc;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRunOutcome {
+    pub provider_id: String,
+    pub display_name: String,
+    pub state: IntegrationState,
+    pub detected: bool,
+    pub usage_added: usize,
+    pub quotas_added: usize,
+    pub sessions_added: usize,
+    pub models_added: usize,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectSummary {
+    pub started_at: String,
+    pub finished_at: String,
+    pub duration_ms: i64,
+    pub trigger: String,
+    pub providers: Vec<ProviderRunOutcome>,
+    pub notifications: Vec<PendingNotification>,
+    pub total_usage_added: usize,
+    pub total_quotas_added: usize,
+}
+
+pub struct Engine<'a> {
+    pub db: &'a Database,
+    pub settings: AppSettings,
+    pub env: PathEnv,
+    pub http: &'a dyn HttpClient,
+    pub secrets: &'a dyn SecretStore,
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(
+        db: &'a Database,
+        settings: AppSettings,
+        env: PathEnv,
+        http: &'a dyn HttpClient,
+        secrets: &'a dyn SecretStore,
+    ) -> Engine<'a> {
+        Engine { db, settings, env, http, secrets }
+    }
+
+    /// Creates the provider/tool rows for every built-in integration so the UI
+    /// can list and configure providers before the first collection ran.
+    pub fn ensure_reference_data(&self) -> Result<()> {
+        for adapter in registry() {
+            let kind = if adapter.capabilities().requires_network && adapter.capabilities().requires_credentials {
+                "api"
+            } else {
+                "subscription"
+            };
+            repo::ensure_provider(self.db, adapter.id(), adapter.display_name(), kind)?;
+            repo::ensure_tool(self.db, adapter.tool_id(), adapter.display_name())?;
+            let sources: Vec<String> = Vec::new();
+            repo::update_integration_state(
+                self.db,
+                &IntegrationUpdate {
+                    provider_id: adapter.id(),
+                    enabled: self.settings.provider_enabled(adapter.id()),
+                    state: if self.settings.provider_enabled(adapter.id()) {
+                        IntegrationState::NotDetected
+                    } else {
+                        IntegrationState::Disabled
+                    },
+                    detected: false,
+                    plan: None,
+                    account_label: None,
+                    sources: &sources,
+                    message: None,
+                    error: None,
+                    success: false,
+                },
+            )?;
+        }
+        repo::ensure_default_alerts(self.db, &self.settings.notifications.thresholds)?;
+        crate::pricing::seed_builtin_prices(self.db)?;
+        Ok(())
+    }
+
+    fn config_for(&self, provider_id: &str) -> ProviderConfig {
+        let mut config = ProviderConfig::default();
+        if let Ok(rows) = repo::queries::list_integrations(self.db) {
+            if let Some(row) = rows.into_iter().find(|r| r.provider_id == provider_id) {
+                if let Ok(parsed) = serde_json::from_str::<ProviderConfig>(&row.config_json) {
+                    config = parsed;
+                }
+            }
+        }
+        // Directory overrides from Settings win over per-provider config.
+        match provider_id {
+            ProviderId::CLAUDE => {
+                if let Some(dir) = &self.settings.claude_dir_override {
+                    config.values.insert("claudeDir".into(), dir.clone());
+                }
+            }
+            ProviderId::OPENAI_CODEX => {
+                if let Some(dir) = &self.settings.codex_dir_override {
+                    config.values.insert("codexDir".into(), dir.clone());
+                }
+            }
+            ProviderId::OPENCODE => {
+                if let Some(dir) = &self.settings.opencode_dir_override {
+                    config.values.insert("opencodeDir".into(), dir.clone());
+                }
+            }
+            _ => {}
+        }
+        config
+    }
+
+    /// Runs every enabled collector once.
+    pub fn collect_all(&self, trigger: &str) -> Result<CollectSummary> {
+        let started = now_utc();
+        let started_instant = Instant::now();
+        let mut outcomes = Vec::new();
+        let mut resets: Vec<ResetEvent> = Vec::new();
+        let mut all_pending: Vec<PendingNotification> = Vec::new();
+        let now = chrono::Utc::now();
+        let cursors = repo::load_cursors(self.db)?;
+
+        for adapter in registry() {
+            let provider_id = adapter.id().to_string();
+            if !self.settings.provider_enabled(&provider_id) {
+                let sources: Vec<String> = Vec::new();
+                repo::update_integration_state(
+                    self.db,
+                    &IntegrationUpdate {
+                        provider_id: &provider_id,
+                        enabled: false,
+                        state: IntegrationState::Disabled,
+                        detected: false,
+                        plan: None,
+                        account_label: None,
+                        sources: &sources,
+                        message: Some("Disabled in Settings → Providers"),
+                        error: None,
+                        success: false,
+                    },
+                )?;
+                continue;
+            }
+            let config = self.config_for(&provider_id);
+            let ctx = CollectContext {
+                env: &self.env,
+                settings: &self.settings,
+                config,
+                http: self.http,
+                secrets: self.secrets,
+                now,
+                cursors: &cursors,
+            };
+            let outcome = self.run_one(adapter.as_ref(), &ctx, trigger)?;
+            outcomes.push(outcome.0);
+            resets.extend(outcome.1);
+            all_pending.extend(outcome.2);
+        }
+
+        // Quota-based notifications are evaluated across everything we know.
+        let stored_quotas = repo::queries::latest_quotas(self.db)?;
+        let evaluated: Vec<_> = stored_quotas
+            .into_iter()
+            .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
+            .collect();
+        let name_of = |id: &str| crate::models::provider_display_name(id);
+        all_pending.extend(notifications::threshold_notifications(&evaluated, &self.settings.notifications, &name_of));
+        all_pending.extend(notifications::reset_notifications(&resets, &self.settings.notifications, &name_of));
+        all_pending.extend(notifications::stale_notification(&evaluated, &self.settings.notifications, &name_of));
+        for outcome in &outcomes {
+            if let Some(err) = &outcome.error {
+                if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &self.settings.notifications, &name_of) {
+                    all_pending.push(n);
+                }
+            }
+        }
+        let new_notifications = notifications::persist_new(self.db, all_pending)?;
+
+        let total_usage_added = outcomes.iter().map(|o| o.usage_added).sum();
+        let total_quotas_added = outcomes.iter().map(|o| o.quotas_added).sum();
+
+        Ok(CollectSummary {
+            started_at: started,
+            finished_at: now_utc(),
+            duration_ms: started_instant.elapsed().as_millis() as i64,
+            trigger: trigger.to_string(),
+            providers: outcomes,
+            total_usage_added,
+            total_quotas_added,
+            notifications: new_notifications,
+        })
+    }
+
+    /// Runs a single collector by provider id.
+    pub fn collect_provider(&self, provider_id: &str, trigger: &str) -> Result<Option<(ProviderRunOutcome, Vec<PendingNotification>)>> {
+        let Some(adapter) = crate::providers::find_adapter(provider_id) else {
+            return Ok(None);
+        };
+        let now = chrono::Utc::now();
+        let cursors = repo::load_cursors(self.db)?;
+        let config = self.config_for(provider_id);
+        let ctx = CollectContext {
+            env: &self.env,
+            settings: &self.settings,
+            config,
+            http: self.http,
+            secrets: self.secrets,
+            now,
+            cursors: &cursors,
+        };
+        let (outcome, resets, pending) = self.run_one(adapter.as_ref(), &ctx, trigger)?;
+        let mut pending = pending;
+        let stored_quotas = repo::queries::latest_quotas(self.db)?;
+        let evaluated: Vec<_> = stored_quotas
+            .into_iter()
+            .filter(|q| q.provider_id.as_str() == provider_id)
+            .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
+            .collect();
+        let name_of = |id: &str| crate::models::provider_display_name(id);
+        pending.extend(notifications::threshold_notifications(&evaluated, &self.settings.notifications, &name_of));
+        pending.extend(notifications::reset_notifications(&resets, &self.settings.notifications, &name_of));
+        if let Some(err) = &outcome.error {
+            if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &self.settings.notifications, &name_of) {
+                pending.push(n);
+            }
+        }
+        let new_notifications = notifications::persist_new(self.db, pending)?;
+        Ok(Some((outcome, new_notifications)))
+    }
+
+    fn run_one(
+        &self,
+        adapter: &dyn crate::providers::ProviderAdapter,
+        ctx: &CollectContext<'_>,
+        trigger: &str,
+    ) -> Result<(ProviderRunOutcome, Vec<ResetEvent>, Vec<PendingNotification>)> {
+        let provider_id = adapter.id().to_string();
+        let display_name = adapter.display_name().to_string();
+        let previous = repo::queries::list_integrations(self.db)?
+            .into_iter()
+            .find(|r| r.provider_id == provider_id);
+        let was_active = previous.as_ref().map(|p| p.state == "active").unwrap_or(false);
+
+        let sync_id = repo::start_sync(self.db, &provider_id, trigger)?;
+        let started = Instant::now();
+        let mut pending: Vec<PendingNotification> = Vec::new();
+        let mut resets: Vec<ResetEvent> = Vec::new();
+
+        // A collector must never be able to take the application down.
+        let mut result = adapter.collect(ctx);
+        result.provider_id = provider_id.clone();
+        if result.display_name.is_empty() {
+            result.display_name = display_name.clone();
+        }
+
+        let mut persist = PersistOutcome::default();
+        if result.error.is_none() || !result.usage.is_empty() || !result.quotas.is_empty() {
+            persist = self.persist(&mut result)?;
+            resets = persist.resets.clone();
+        }
+        for cursor in &result.cursors {
+            repo::save_cursor(self.db, cursor)?;
+        }
+
+        let state = result.state.unwrap_or(if result.error.is_some() {
+            IntegrationState::Error
+        } else if !result.detected {
+            IntegrationState::NotDetected
+        } else if result.usage.is_empty() && result.quotas.iter().all(|q| !q.has_value()) {
+            IntegrationState::Idle
+        } else {
+            IntegrationState::Active
+        });
+
+        repo::update_integration_state(
+            self.db,
+            &IntegrationUpdate {
+                provider_id: &provider_id,
+                enabled: self.settings.provider_enabled(&provider_id),
+                state,
+                detected: result.detected,
+                plan: result.plan.as_deref(),
+                account_label: result.account_label.as_deref(),
+                sources: &result.sources,
+                message: result.message.as_deref(),
+                error: result.error.as_deref(),
+                success: result.error.is_none(),
+            },
+        )?;
+        if result.detected && (result.plan.is_some() || result.account_label.is_some()) {
+            repo::upsert_account(
+                self.db,
+                &provider_id,
+                result.account_label.as_deref(),
+                result.plan.as_deref(),
+                result.account_label.as_deref(),
+            )?;
+        }
+
+        // Provider disconnected (was working, now no longer detected).
+        let available = matches!(state, IntegrationState::Active | IntegrationState::Idle);
+        let name_of = |id: &str| crate::models::provider_display_name(id);
+        if let Some(n) = notifications::disconnect_notification(&provider_id, was_active, available, &self.settings.notifications, &name_of) {
+            pending.push(n);
+        }
+
+        let duration_ms = started.elapsed().as_millis() as i64;
+        repo::finish_sync(
+            self.db,
+            sync_id,
+            result.error.is_none(),
+            persist.usage_added,
+            persist.quotas_added,
+            duration_ms,
+            result.error.as_deref(),
+        )?;
+
+        Ok((
+            ProviderRunOutcome {
+                provider_id,
+                display_name,
+                state,
+                detected: result.detected,
+                usage_added: persist.usage_added,
+                quotas_added: persist.quotas_added,
+                sessions_added: persist.sessions_added,
+                models_added: persist.models_added,
+                message: result.message.clone(),
+                error: result.error.clone(),
+                duration_ms,
+            },
+            resets,
+            pending,
+        ))
+    }
+
+    /// Writes one collection result into the database (transaction-safe).
+    pub fn persist(&self, result: &mut CollectionResult) -> Result<PersistOutcome> {
+        let mut outcome = PersistOutcome::default();
+        repo::ensure_provider(self.db, &result.provider_id, &result.display_name, "subscription")?;
+        repo::ensure_tool(self.db, &result.tool_id, &result.display_name)?;
+        for model in &result.models {
+            repo::ensure_model(
+                self.db,
+                model.provider_id.as_str(),
+                &model.model_id,
+                &model.display_name,
+                model.first_seen_at.as_deref(),
+            )?;
+        }
+        for session in &result.sessions {
+            if repo::upsert_session(self.db, session)? {
+                outcome.sessions_added += 1;
+            }
+        }
+        for record in result.usage.iter_mut() {
+            repo::ensure_provider(
+                self.db,
+                record.provider_id.as_str(),
+                &crate::models::provider_display_name(record.provider_id.as_str()),
+                "api",
+            )?;
+            usage::enrich(self.db, record)?;
+            if repo::insert_usage_record_counted(self.db, record)? {
+                outcome.usage_added += 1;
+            }
+            outcome.usage_seen += 1;
+        }
+        for quota in &result.quotas {
+            let (added, reset) = repo::insert_quota_snapshot(self.db, quota)?;
+            if added {
+                outcome.quotas_added += 1;
+            }
+            if let Some(r) = reset {
+                outcome.resets.push(r);
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Current quota view used by the overlay and dashboard.
+    pub fn quota_overview(&self) -> Result<QuotaOverview> {
+        let stored = repo::queries::latest_quotas(self.db)?;
+        Ok(build_overview(stored, chrono::Utc::now(), self.settings.stale_after_secs))
+    }
+
+    /// Applies the configured retention policy (never deletes history when the
+    /// retention window is 0 / "keep forever").
+    pub fn apply_retention(&self) -> Result<(usize, usize, usize)> {
+        let out = repo::queries::apply_retention(self.db, &self.settings.retention)?;
+        if out.0 > 0 {
+            repo::rebuild_daily_rollups(self.db)?;
+        }
+        Ok(out)
+    }
+}
+
+/// Serialisable status of the whole monitoring service, shown in the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorStatus {
+    pub running: bool,
+    pub collecting: bool,
+    pub last_run_at: Option<String>,
+    pub last_run_duration_ms: Option<i64>,
+    pub last_error: Option<String>,
+    pub refresh_interval_secs: u64,
+    pub next_run_at: Option<String>,
+    pub providers_active: usize,
+    pub providers_total: usize,
+    pub schema_version: i64,
+    pub database_path: Option<String>,
+    pub collecting_providers: Vec<String>,
+}
+
+/// Map of provider id → display name, handy for the UI.
+pub fn provider_names() -> BTreeMap<String, String> {
+    registry()
+        .into_iter()
+        .map(|a| (a.id().to_string(), a.display_name().to_string()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::{HostOs, PathEnv};
+    use crate::providers::common::http::MockHttpClient;
+    use crate::security::MemorySecretStore;
+    use chrono::TimeZone;
+
+    fn engine_fixture<'a>(
+        db: &'a Database,
+        env: PathEnv,
+        http: &'a MockHttpClient,
+        secrets: &'a MemorySecretStore,
+    ) -> Engine<'a> {
+        Engine::new(db, AppSettings::default(), env, http, secrets)
+    }
+
+    #[test]
+    fn reference_data_is_created_for_every_adapter() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let rows = repo::queries::list_integrations(&db).unwrap();
+        assert!(rows.len() >= 9, "every built-in adapter has a configuration row");
+        assert!(repo::queries::list_alert_configs(&db).unwrap().len() >= 5);
+        assert!(!crate::pricing::list_prices(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn collection_on_an_empty_machine_never_fabricates_numbers() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let summary = engine.collect_all("manual").unwrap();
+        assert!(summary.providers.len() >= 9);
+        assert_eq!(summary.total_usage_added, 0);
+        assert_eq!(summary.total_quotas_added, 0, "nothing detected -> no quota rows invented");
+        let overview = engine.quota_overview().unwrap();
+        assert!(!overview.any_provider_reported);
+        assert!(overview.most_restrictive_provider.is_none());
+    }
+
+    #[test]
+    fn collecting_twice_does_not_duplicate_usage() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let proj = home.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            proj.join("s.jsonl"),
+            "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"timestamp\":\"2026-12-25T10:00:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-4-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}}\n",
+        )
+        .unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let first = engine.collect_all("manual").unwrap();
+        let second = engine.collect_all("manual").unwrap();
+        assert_eq!(first.total_usage_added, 1);
+        assert_eq!(second.total_usage_added, 0, "second run adds nothing");
+        let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM usage_records", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        let totals = repo::queries::usage_totals(&db, &Default::default()).unwrap();
+        assert_eq!(totals.requests, 1);
+        assert!(totals.estimated_cost_usd > 0.0, "cost estimate computed from the price table");
+    }
+
+    #[test]
+    fn disabled_providers_are_skipped_and_history_survives() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let proj = home.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            proj.join("s.jsonl"),
+            "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"timestamp\":\"2026-12-25T10:00:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-4-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}}\n",
+        )
+        .unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        {
+            let engine = engine_fixture(&db, env.clone(), &http, &secrets);
+            engine.ensure_reference_data().unwrap();
+            engine.collect_all("manual").unwrap();
+        }
+        let mut settings = AppSettings::default();
+        settings.disabled_providers = vec!["anthropic".into()];
+        let engine = Engine::new(&db, settings, env, &http, &secrets);
+        let summary = engine.collect_all("manual").unwrap();
+        assert!(!summary.providers.iter().any(|p| p.provider_id == "anthropic"));
+        let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM usage_records", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1, "history is never deleted when a provider is disconnected");
+        let row = repo::queries::list_integrations(&db)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.provider_id == "anthropic")
+            .unwrap();
+        assert_eq!(row.state, "disabled");
+    }
+
+    #[test]
+    fn quota_overview_reflects_stored_provider_reported_quota() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let day = home.join(".codex").join("sessions").join("2026").join("12").join("25");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-a.jsonl"),
+            // Reset epochs are in the future: 2026-12-25T16:00Z (1798214400)
+            // and 2027-01-01T11:00Z (1798801200).
+            "{\"timestamp\":\"2026-12-25T11:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"plan_type\":\"plus\",\"primary\":{\"used_percent\":91,\"window_minutes\":300,\"resets_at\":1798214400},\"secondary\":{\"used_percent\":17,\"window_minutes\":10080,\"resets_at\":1798801200}}}}\n",
+        )
+        .unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let summary = engine.collect_all("manual").unwrap();
+        assert!(summary.total_quotas_added >= 2);
+        let overview = engine.quota_overview().unwrap();
+        assert!(overview.any_provider_reported);
+        let codex = overview.providers.iter().find(|p| p.provider_id == "openai-codex").unwrap();
+        assert!(codex.has_provider_reported_data);
+        assert_eq!(codex.tightest_remaining_percent, Some(9.0));
+    }
+
+    #[test]
+    fn single_provider_collection_works_independently() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let (outcome, _) = engine.collect_provider("opencode", "manual").unwrap().unwrap();
+        assert_eq!(outcome.provider_id, "opencode");
+        assert!(!outcome.detected);
+        assert!(engine.collect_provider("nope", "manual").unwrap().is_none());
+    }
+
+    #[test]
+    fn retention_defaults_keep_everything() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        let (usage_deleted, _, _) = engine.apply_retention().unwrap();
+        assert_eq!(usage_deleted, 0);
+    }
+
+    #[test]
+    fn provider_names_cover_registry() {
+        let names = provider_names();
+        assert_eq!(names.get("anthropic").map(|s| s.as_str()), Some("Claude Code"));
+        assert!(chrono::Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).single().is_some());
+    }
+}

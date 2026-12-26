@@ -1,0 +1,18 @@
+[package]
+name = "aim-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless CLI for AI Usage Monitor: run collections, inspect quota/usage, export data, manage the database."
+
+[[bin]]
+name = "aim-cli"
+path = "src/main.rs"
+
+[dependencies]
+aim-core = { path = "../aim-core" }
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

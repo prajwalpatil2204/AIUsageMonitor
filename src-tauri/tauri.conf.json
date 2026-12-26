@@ -1,0 +1,82 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AI Usage Monitor",
+  "version": "1.0.0",
+  "identifier": "com.aiusagemonitor.app",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build:fast"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "AI Usage Monitor",
+        "url": "index.html#/dashboard",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 940,
+        "minHeight": 620,
+        "resizable": true,
+        "decorations": false,
+        "transparent": false,
+        "center": true,
+        "visible": true,
+        "skipTaskbar": false,
+        "theme": null,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "overlay",
+        "title": "AI Usage Monitor Overlay",
+        "url": "index.html#/overlay",
+        "width": 340,
+        "height": 320,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "shadow": false,
+        "center": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost",
+      "capabilities": ["main-capability"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "category": "Productivity",
+    "shortDescription": "Monitor AI coding tool usage and subscription quota",
+    "longDescription": "AI Usage Monitor tracks Claude Code, OpenAI Codex, OpenCode and other AI providers: subscription quota, token usage per model, API-equivalent cost estimates, sessions, reset countdowns and notifications, displayed in a compact panel above the Windows taskbar.",
+    "copyright": "© 2026 AI Usage Monitor contributors",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "languages": ["English"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "icons/installer-header.bmp",
+        "sidebarImage": "icons/installer-sidebar.bmp",
+        "compression": "lzma",
+        "startMenuFolder": "AI Usage Monitor"
+      }
+    }
+  }
+}

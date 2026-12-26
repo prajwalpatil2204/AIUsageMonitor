@@ -1,0 +1,749 @@
+//! AI Usage Monitor — Tauri 2 desktop shell.
+//!
+//! This crate is a thin host around `aim-core`: it owns the SQLite database
+//! handle, the background collection scheduler, the system tray, the floating
+//! quota overlay window, Windows notifications and autostart. All data logic
+//! lives in aim-core and is shared with the headless CLI.
+
+mod commands;
+
+use aim_core::db::Database;
+use aim_core::engine::{CollectSummary, Engine, MonitorStatus};
+use aim_core::paths::PathEnv;
+use aim_core::providers::common::http::UreqClient;
+use aim_core::scheduler::{Debouncer, Schedule, SingleFlight, provider_for_path};
+use aim_core::security::SecretStore;
+use aim_core::settings::AppSettings;
+use aim_core::{AimError, Result};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_plugin_autostart::{AutostartExt, MacosLauncher};
+use tauri_plugin_notification::NotificationExt;
+
+// ---------------------------------------------------------------------------
+// Application state
+// ---------------------------------------------------------------------------
+
+/// Shared, mutable monitoring status (last run, next run, in-flight providers).
+#[derive(Debug, Default)]
+pub struct MonitorShared {
+    pub last_run_at: Option<String>,
+    pub last_run_duration_ms: Option<i64>,
+    pub last_error: Option<String>,
+    pub next_run_at: Option<String>,
+    pub collecting: bool,
+    pub collecting_providers: Vec<String>,
+    pub providers_active: usize,
+    pub providers_total: usize,
+}
+
+pub struct AppState {
+    pub db: Mutex<Database>,
+    pub env: PathEnv,
+    pub http: UreqClient,
+    pub secrets: Arc<dyn SecretStore>,
+    pub single_flight: Arc<SingleFlight>,
+    pub monitor: Mutex<MonitorShared>,
+    pub log_path: Option<PathBuf>,
+}
+
+impl AppState {
+    pub fn settings(&self) -> AppSettings {
+        match self.db.lock() {
+            Ok(db) => AppSettings::load(&db),
+            Err(_) => AppSettings::default(),
+        }
+    }
+
+    pub fn engine<'a>(&'a self, db: &'a Database) -> Engine<'a> {
+        Engine::new(db, self.settings(), self.env.clone(), &self.http, self.secrets.as_ref())
+    }
+}
+
+/// Builds the serialisable monitor status shown in the UI.
+pub fn monitor_status(state: &AppState, db: &Database, settings: &AppSettings) -> MonitorStatus {
+    let shared = state.monitor.lock().map(|m| {
+        (
+            m.last_run_at.clone(),
+            m.last_run_duration_ms,
+            m.last_error.clone(),
+            m.next_run_at.clone(),
+            m.collecting,
+            m.collecting_providers.clone(),
+            m.providers_active,
+            m.providers_total,
+        )
+    });
+    let (last_run_at, last_run_duration_ms, last_error, next_run_at, collecting, collecting_providers, active, total) =
+        shared.unwrap_or((None, None, None, None, false, Vec::new(), 0, 0));
+    let schema_version = db.schema_version().unwrap_or(0);
+    MonitorStatus {
+        running: true,
+        collecting,
+        last_run_at,
+        last_run_duration_ms,
+        last_error,
+        refresh_interval_secs: settings.refresh_interval_secs,
+        next_run_at,
+        providers_active: active,
+        providers_total: total,
+        schema_version,
+        database_path: db.path().map(|p| p.display().to_string()),
+        collecting_providers,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Collection orchestration
+// ---------------------------------------------------------------------------
+
+/// Runs one collection pass (all providers, or one provider). Single-flight:
+/// concurrent triggers collapse into one run instead of stacking up.
+pub fn run_collection(state: &Arc<AppState>, trigger: &str, only_provider: Option<String>) -> Result<CollectSummary> {
+    if !state.single_flight.try_acquire() {
+        // Another run is in flight; return the current status as an empty summary
+        // rather than queueing a duplicate collector.
+        let db = state.db.lock().map_err(|_| AimError::InvalidData("database lock poisoned".into()))?;
+        let settings = AppSettings::load(&db);
+        let status = monitor_status(state, &db, &settings);
+        return Ok(CollectSummary {
+            started_at: aim_core::util_time::now_utc(),
+            finished_at: aim_core::util_time::now_utc(),
+            duration_ms: 0,
+            trigger: format!("{trigger} (already running)"),
+            providers: Vec::new(),
+            notifications: Vec::new(),
+            total_usage_added: 0,
+            total_quotas_added: 0,
+        });
+    }
+
+    let result = (|| -> Result<CollectSummary> {
+        let db = state.db.lock().map_err(|_| AimError::InvalidData("database lock poisoned".into()))?;
+        let settings = AppSettings::load(&db);
+        let engine = state.engine(&db);
+        let summary = match &only_provider {
+            Some(provider_id) => match engine.collect_provider(provider_id, trigger)? {
+                Some((outcome, notifications)) => CollectSummary {
+                    started_at: aim_core::util_time::now_utc(),
+                    finished_at: aim_core::util_time::now_utc(),
+                    duration_ms: outcome.duration_ms,
+                    trigger: trigger.to_string(),
+                    providers: vec![outcome],
+                    notifications,
+                    total_usage_added: 0,
+                    total_quotas_added: 0,
+                },
+                None => CollectSummary {
+                    started_at: aim_core::util_time::now_utc(),
+                    finished_at: aim_core::util_time::now_utc(),
+                    duration_ms: 0,
+                    trigger: trigger.to_string(),
+                    providers: Vec::new(),
+                    notifications: Vec::new(),
+                    total_usage_added: 0,
+                    total_quotas_added: 0,
+                },
+            },
+            None => engine.collect_all(trigger)?,
+        };
+        Ok(summary)
+    })();
+
+    state.single_flight.release();
+
+    match &result {
+        Ok(summary) => {
+            if let Ok(mut m) = state.monitor.lock() {
+                m.last_run_at = Some(summary.finished_at.clone());
+                m.last_run_duration_ms = Some(summary.duration_ms);
+                m.last_error = None;
+                m.collecting = false;
+                m.collecting_providers.clear();
+                m.providers_total = summary.providers.len();
+                m.providers_active = summary
+                    .providers
+                    .iter()
+                    .filter(|p| matches!(p.state, aim_core::types::IntegrationState::Active | aim_core::types::IntegrationState::Idle))
+                    .count();
+            }
+            dispatch_notifications(state, &summary.notifications);
+        }
+        Err(e) => {
+            if let Ok(mut m) = state.monitor.lock() {
+                m.last_error = Some(e.to_string());
+                m.collecting = false;
+                m.collecting_providers.clear();
+            }
+        }
+    }
+    result
+}
+
+/// Sends Windows toast notifications for freshly persisted events and marks
+/// them delivered. Notifications are best-effort: a failed toast must never
+/// break collection.
+fn dispatch_notifications(state: &Arc<AppState>, pending: &[aim_core::notifications::PendingNotification]) {
+    if pending.is_empty() {
+        return;
+    }
+    let app = match state.app_handle() {
+        Some(app) => app,
+        None => return,
+    };
+    for n in pending {
+        let _ = app
+            .notification()
+            .builder()
+            .title(&n.title)
+            .body(&n.body)
+            .show();
+        if let Ok(db) = state.db.lock() {
+            let _ = aim_core::db::repo::mark_notification_delivered(&db, &n.dedupe_key);
+        }
+    }
+}
+
+impl AppState {
+    /// The AppHandle is stashed in a global once the app is ready so background
+    /// threads can post notifications without a Tauri command context.
+    fn app_handle(&self) -> Option<AppHandle> {
+        APP_HANDLE.get().cloned()
+    }
+}
+
+/// Global app handle. `OnceLock` (not `thread_local!`) so the scheduler and
+/// watcher threads — which run on their own threads — can see it too.
+static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+fn set_app_handle(app: AppHandle) {
+    let _ = APP_HANDLE.set(app);
+}
+
+// ---------------------------------------------------------------------------
+// Background scheduler + file watcher
+// ---------------------------------------------------------------------------
+
+fn start_background_workers(state: Arc<AppState>) {
+    // --- periodic scheduler ---
+    let scheduler_state = state.clone();
+    std::thread::Builder::new()
+        .name("aim-scheduler".into())
+        .spawn(move || {
+            let mut schedule = Schedule::new(scheduler_state.settings().refresh_interval_secs);
+            // First run shortly after startup so the dashboard is populated.
+            let mut first = true;
+            loop {
+                let settings = scheduler_state.settings();
+                schedule.set_interval(settings.refresh_interval_secs);
+                let now = chrono::Utc::now();
+                if first || schedule.is_due(now) {
+                    if let Ok(mut m) = scheduler_state.monitor.lock() {
+                        m.collecting = true;
+                        m.collecting_providers = aim_core::engine::provider_names().keys().cloned().collect();
+                    }
+                    let _ = run_collection(&scheduler_state, if first { "startup" } else { "schedule" }, None);
+                    first = false;
+                    schedule.record_run(chrono::Utc::now(), 0, 0);
+                }
+                if let Ok(mut m) = scheduler_state.monitor.lock() {
+                    m.next_run_at = Some(schedule.next_run_at(chrono::Utc::now()).to_rfc3339());
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        })
+        .expect("failed to spawn scheduler thread");
+
+    // --- file watcher (best effort; the periodic schedule is the fallback) ---
+    let watcher_state = state.clone();
+    std::thread::Builder::new()
+        .name("aim-watcher".into())
+        .spawn(move || {
+            use notify::{RecursiveMode, Watcher};
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut watcher = match notify::recommended_watcher(tx) {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::warn!(error = %e, "file watcher unavailable; relying on the periodic schedule");
+                    return;
+                }
+            };
+            let env = watcher_state.env.clone();
+            let mut watched = 0usize;
+            for dir in [env.claude_projects_dir(), env.codex_sessions_dir(), env.codex_archived_sessions_dir()] {
+                if dir.exists() {
+                    let _ = watcher.watch(&dir, RecursiveMode::Recursive);
+                    watched += 1;
+                }
+            }
+            for dir in env.opencode_dirs() {
+                if dir.exists() {
+                    let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
+                    watched += 1;
+                }
+            }
+            tracing::info!(watched, "file watcher started");
+            let mut debouncer = Debouncer::new(3_000);
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                    Ok(Ok(event)) => {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let relevant = event
+                            .paths
+                            .iter()
+                            .any(|p| provider_for_path(&p.display().to_string()).is_some());
+                        if relevant && debouncer.notify_event(now_ms) {
+                            tracing::debug!("source files changed; scheduling collection");
+                        }
+                    }
+                    Ok(Err(e)) => tracing::warn!(error = %e, "watcher error"),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        if debouncer.should_flush(now_ms) {
+                            let _ = run_collection(&watcher_state, "file-change", None);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })
+        .expect("failed to spawn watcher thread");
+}
+
+// ---------------------------------------------------------------------------
+// Window management
+// ---------------------------------------------------------------------------
+
+pub fn show_main_window(state: &Arc<AppState>, page: Option<&str>) {
+    let Some(app) = state.app_handle() else { return };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if let Some(page) = page {
+            let _ = window.eval(&format!("window.location.hash = '#/{page}'"));
+        }
+    }
+}
+
+pub fn hide_main_window(state: &Arc<AppState>) {
+    let Some(app) = state.app_handle() else { return };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+pub fn quit_app(state: &Arc<AppState>) {
+    let Some(app) = state.app_handle() else { return };
+    app.exit(0);
+}
+
+/// Applies the overlay settings (visibility, size, position, opacity, topmost)
+/// to the overlay window. Never steals keyboard focus.
+pub fn apply_overlay_settings(state: &Arc<AppState>) {
+    let Some(app) = state.app_handle() else { return };
+    let Some(window) = app.get_webview_window("overlay") else { return };
+    let settings = state.settings();
+    let overlay = &settings.overlay;
+
+    if !overlay.enabled {
+        let _ = window.hide();
+        return;
+    }
+
+    let scale = overlay.scale.clamp(0.5, 2.0);
+    let (w, h) = if overlay.compact { (340.0, 150.0) } else { (340.0, 360.0) };
+    let _ = window.set_size(tauri::LogicalSize::new(w * scale, h * scale));
+    let _ = window.set_always_on_top(overlay.always_on_top);
+
+    #[cfg(windows)]
+    {
+        set_window_opacity(&window, overlay.opacity.clamp(0.2, 1.0));
+        make_window_no_activate(&window);
+    }
+
+    position_overlay(&window, &settings);
+    let _ = window.show();
+    // Deliberately no set_focus(): the overlay must never steal focus.
+}
+
+/// Positions the overlay in the work area of the chosen monitor, anchored to
+/// the configured edge. Falls back to the primary monitor.
+fn position_overlay(window: &tauri::WebviewWindow, settings: &AppSettings) {
+    let overlay = &settings.overlay;
+    let monitors = match window.available_monitors() {
+        Ok(m) if !m.is_empty() => m,
+        _ => return,
+    };
+    let monitor = match overlay.monitor {
+        aim_core::settings::MonitorPreference::FollowCursor => {
+            #[cfg(windows)]
+            {
+                cursor_monitor(&monitors).unwrap_or_else(|| monitors[0].clone())
+            }
+            #[cfg(not(windows))]
+            {
+                monitors[0].clone()
+            }
+        }
+        aim_core::settings::MonitorPreference::Primary => monitors[0].clone(),
+    };
+    let work = monitor.work_area();
+    let size = match window.inner_size() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let margin = 12.0f64;
+    let x = match overlay.anchor {
+        aim_core::settings::OverlayAnchor::BottomRight => work.position.x as f64 + work.size.width as f64 - size.width as f64 - margin,
+        aim_core::settings::OverlayAnchor::BottomLeft => work.position.x as f64 + margin,
+        aim_core::settings::OverlayAnchor::BottomCenter => {
+            work.position.x as f64 + (work.size.width as f64 - size.width as f64) / 2.0
+        }
+    };
+    let y = work.position.y as f64 + work.size.height as f64 - size.height as f64 - margin;
+    let _ = window.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
+}
+
+#[cfg(windows)]
+fn cursor_monitor(monitors: &[tauri::Monitor]) -> Option<tauri::Monitor> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    monitors
+        .iter()
+        .find(|m| {
+            let p = m.position();
+            let s = m.size();
+            pt.x >= p.x && pt.x < p.x + s.width as i32 && pt.y >= p.y && pt.y < p.y + s.height as i32
+        })
+        .cloned()
+}
+
+/// Sets window opacity on Windows via a layered window.
+#[cfg(windows)]
+fn set_window_opacity(window: &tauri::WebviewWindow, opacity: f64) {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::ULW_ALPHA;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+    };
+    let hwnd = match window.hwnd() {
+        Ok(h) => h,
+        Err(_) => return,
+    };
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize | WS_EX_LAYERED.0 as isize);
+        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF::default(), alpha, ULW_ALPHA);
+    }
+}
+
+/// WS_EX_NOACTIVATE: the overlay can be shown without taking keyboard focus.
+#[cfg(windows)]
+fn make_window_no_activate(window: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE};
+    let hwnd = match window.hwnd() {
+        Ok(h) => h,
+        Err(_) => return,
+    };
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize | WS_EX_NOACTIVATE.0 as isize);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Autostart + OS helpers
+// ---------------------------------------------------------------------------
+
+pub fn autostart_enabled() -> bool {
+    // Read the registry Run key directly so this works without an AppHandle.
+    #[cfg(windows)]
+    {
+        autostart_registry_enabled()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn autostart_registry_enabled() -> bool {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ};
+    use windows::core::PCWSTR;
+    unsafe {
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+        let mut key = Default::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
+            return false;
+        }
+        let name: Vec<u16> = "AI Usage Monitor\0".encode_utf16().collect();
+        let mut data = [0u16; 1024];
+        let mut bytes = (data.len() * 2) as u32;
+        let result = RegQueryValueExW(
+            key,
+            PCWSTR(name.as_ptr()),
+            None,
+            None,
+            Some(data.as_mut_ptr() as *mut u8),
+            Some(&mut bytes),
+        );
+        let _ = windows::Win32::System::Registry::RegCloseKey(key);
+        result == ERROR_SUCCESS
+    }
+}
+
+pub fn set_autostart(enabled: bool) {
+    let Some(app) = APP_HANDLE.get().cloned() else { return };
+    let autolaunch = app.autolaunch();
+    if enabled {
+        let _ = autolaunch.enable();
+    } else {
+        let _ = autolaunch.disable();
+    }
+}
+
+/// Applies side effects of a settings change that need a live AppHandle.
+pub fn apply_settings_side_effects(state: &Arc<AppState>, settings: &AppSettings) {
+    set_autostart(settings.start_with_windows);
+    apply_overlay_settings(state);
+    // The scheduler reads the interval from settings on every tick, so a new
+    // refresh interval takes effect without restarting the thread.
+}
+
+/// Opens a path in the OS file manager.
+pub fn open_path(path: &PathBuf) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tray
+// ---------------------------------------------------------------------------
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open_item = MenuItemBuilder::with_id("open_dashboard", "Open Dashboard")
+        .accelerator("CmdOrCtrl+O")
+        .build(app)?;
+    let overlay_item = MenuItemBuilder::with_id("toggle_overlay", "Show / Hide Overlay").build(app)?;
+    let refresh_item = MenuItemBuilder::with_id("refresh_now", "Refresh Now").build(app)?;
+    let settings_item = MenuItemBuilder::with_id("open_settings", "Settings").build(app)?;
+    let autostart_item = CheckMenuItemBuilder::with_id("autostart", "Start with Windows")
+        .checked(autostart_enabled())
+        .build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "Exit").build(app)?;
+
+    let menu = MenuBuilder::new(app)
+        .items(&[&open_item, &overlay_item, &refresh_item, &settings_item, &autostart_item, &quit_item])
+        .build()?;
+
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+        .unwrap_or_else(|_| app.default_window_icon().cloned().unwrap_or_default());
+
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .tooltip("AI Usage Monitor")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            match event.id.as_ref() {
+                "open_dashboard" => show_main_window(&state, Some("dashboard")),
+                "open_settings" => show_main_window(&state, Some("settings")),
+                "toggle_overlay" => {
+                    let settings = state.settings();
+                    let mut next = settings.clone();
+                    next.overlay.enabled = !next.overlay.enabled;
+                    if let Ok(db) = state.db.lock() {
+                        let _ = next.save(&db);
+                    }
+                    apply_overlay_settings(&state);
+                }
+                "refresh_now" => {
+                    let s = state.clone();
+                    std::thread::spawn(move || {
+                        let _ = run_collection(&s, "tray-refresh", None);
+                    });
+                }
+                "autostart" => {
+                    let enabled = !autostart_enabled();
+                    set_autostart(enabled);
+                    let mut settings = state.settings();
+                    settings.start_with_windows = enabled;
+                    if let Ok(db) = state.db.lock() {
+                        let _ = settings.save(&db);
+                    }
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            let app = tray.app_handle();
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    if window.is_visible().unwrap_or(false) {
+                        let _ = window.hide();
+                    } else {
+                        show_main_window(&state, None);
+                    }
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // Resolve directories before any Tauri machinery so logging works even if
+    // the UI fails to start.
+    let env = PathEnv::from_process();
+    let app_data_dir = env.app_data_dir();
+    let log_path = aim_core::logging::init_logging(&app_data_dir, "info", false);
+
+    let db_path = app_data_dir.join("ai-usage-monitor.db");
+    let db = Database::open(&db_path).expect("failed to open database");
+    db.migrate().expect("failed to run database migrations");
+
+    let settings = AppSettings::load(&db);
+    let state = Arc::new(AppState {
+        db: Mutex::new(db),
+        env: env.clone(),
+        http: UreqClient::default(),
+        secrets: Arc::from(aim_core::security::default_secret_store(&app_data_dir)),
+        single_flight: Arc::new(SingleFlight::new()),
+        monitor: Mutex::new(MonitorShared::default()),
+        log_path,
+    });
+
+    // Seed reference data (providers, tools, default alerts, prices).
+    {
+        let db = state.db.lock().expect("db lock");
+        let engine = state.engine(&db);
+        if let Err(e) = engine.ensure_reference_data() {
+            tracing::error!(error = %e, "failed to seed reference data");
+        }
+    }
+
+    let state_for_setup = state.clone();
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            commands::get_dashboard_summary,
+            commands::get_quota_overview,
+            commands::get_overlay_data,
+            commands::get_providers,
+            commands::get_provider_detail,
+            commands::get_models,
+            commands::get_analytics,
+            commands::get_sessions,
+            commands::get_session_detail,
+            commands::get_opencode_overview,
+            commands::get_alert_configs,
+            commands::get_notifications,
+            commands::get_sync_history,
+            commands::get_settings,
+            commands::get_monitor_status,
+            commands::get_diagnostics,
+            commands::get_prices,
+            commands::get_autostart,
+            commands::get_claude_bridge_snippet,
+            commands::collect_now,
+            commands::collect_provider_now,
+            commands::save_settings,
+            commands::set_provider_enabled,
+            commands::set_provider_config,
+            commands::set_provider_secret,
+            commands::clear_provider_secret,
+            commands::save_alert_config,
+            commands::delete_alert_config,
+            commands::mark_notifications_read,
+            commands::set_autostart,
+            commands::set_overlay_compact,
+            commands::set_overlay_visible,
+            commands::open_main_window,
+            commands::hide_to_tray,
+            commands::quit_app,
+            commands::export_data,
+            commands::backup_database,
+            commands::restore_database,
+            commands::open_data_folder,
+            commands::open_log_file,
+            commands::save_price,
+            commands::delete_price,
+        ])
+        .setup(move |app| {
+            set_app_handle(app.handle().clone());
+            build_tray(app)?;
+
+            // Start minimized / overlay visibility from settings.
+            let settings = state_for_setup.settings();
+            if settings.start_minimized {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+            apply_overlay_settings(&state_for_setup);
+
+            // Background collection + file watching.
+            start_background_workers(state_for_setup.clone());
+
+            // Close-to-tray for the main window.
+            if let Some(window) = app.get_webview_window("main") {
+                let state = state_for_setup.clone();
+                let win = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        let settings = state.settings();
+                        if settings.close_to_tray {
+                            api.prevent_close();
+                            let _ = win.hide();
+                        }
+                    }
+                });
+            }
+            Ok(())
+        });
+
+    builder
+        .run(tauri::generate_context!())
+        .expect("error while running AI Usage Monitor");
+}

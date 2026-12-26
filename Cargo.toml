@@ -1,0 +1,83 @@
+[workspace]
+resolver = "2"
+members = ["crates/aim-core", "crates/aim-cli", "src-tauri"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde", "clock", "std"], default-features = false }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "functions", "backup"] }
+dirs = "5"
+notify = "7"
+tempfile = "3"
+
+# Release profile tuned for a small, low-memory Windows desktop binary.
+# (LTO is disabled on purpose: it keeps peak link memory under ~1.5 GB and the
+# installer small enough while still producing an optimised build.)
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 4
+debug = false
+strip = "symbols"
+panic = "unwind"
+incremental = false
+
+# The windows/windows-rs FFI crates are thin API wrappers thousands of
+# functions wide; optimising them barely shrinks them but blows up rustc's
+# peak memory (they alone can exceed a 1 GB build host). Compiling them at O0
+# costs nothing measurable at runtime — every call is a couple of FFI stubs —
+# and keeps the whole shell buildable on memory-constrained machines.
+[profile.release.package.windows]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-core]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-future]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-link]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-numerics]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-strings]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-collections]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-threading]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-result]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-implement]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.windows-interface]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.webview2-com]
+opt-level = 0
+codegen-units = 1
+[profile.release.package.webview2-com-sys]
+opt-level = 0
+codegen-units = 1
+
+
+[profile.dev]
+opt-level = 0
+debug = 1
