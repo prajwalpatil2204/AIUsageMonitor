@@ -11,10 +11,10 @@ ManifestDPIAware true
   !define VERSION "1.0.0"
 !endif
 !ifndef EXE_PATH
-  !define EXE_PATH "target/x86_64-pc-windows-msvc/release/ai-usage-monitor.exe"
+  !define EXE_PATH "../target/x86_64-pc-windows-msvc/release/ai-usage-monitor.exe"
 !endif
 !ifndef ICON_DIR
-  !define ICON_DIR "src-tauri\icons"
+  !define ICON_DIR "icons"
 !endif
 
 !define APPNAME "AI Usage Monitor"
@@ -22,7 +22,7 @@ ManifestDPIAware true
 !define EXEFILE "AI Usage Monitor.exe"
 
 Name "${APPNAME} ${VERSION}"
-OutFile "release\AIUsageMonitor_${VERSION}_x64-setup.exe"
+OutFile "../release/AIUsageMonitor_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\AIUsageMonitor"
 InstallDirRegKey HKCU "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel user
@@ -34,11 +34,11 @@ VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "MIT License"
 
-!define MUI_ICON   "${ICON_DIR}\icon.ico"
-!define MUI_UNICON "${ICON_DIR}\icon.ico"
+!define MUI_ICON   "${ICON_DIR}/icon.ico"
+!define MUI_UNICON "${ICON_DIR}/icon.ico"
 !define MUI_HEADERIMAGE
-!define MUI_HEADERIMAGE_BITMAP "${ICON_DIR}\installer-header.bmp"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "${ICON_DIR}\installer-sidebar.bmp"
+!define MUI_HEADERIMAGE_BITMAP "${ICON_DIR}/installer-header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${ICON_DIR}/installer-sidebar.bmp"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXEFILE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APPNAME}"
@@ -59,10 +59,13 @@ Section "Install"
   SetOutPath "$INSTDIR"
 
   ; Main executable
-  File /oname=${EXEFILE} "${EXE_PATH}"
+  File "/oname=${EXEFILE}" "${EXE_PATH}"
 
-  ; WebView2 runtime bootstrap (bootstrapper bundled when available)
-  File /nonfatal /oname=MicrosoftEdgeWebview2Setup.exe "MicrosoftEdgeWebview2Setup.exe"
+  ; WebView2 runtime bootstrap — bundled only when the bootstrapper has been
+  ; staged next to the repo root before compiling.
+  !if /FileExists "../MicrosoftEdgeWebview2Setup.exe"
+    File "../MicrosoftEdgeWebview2Setup.exe"
+  !endif
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4E5}" "pv"
   ReadRegStr $1 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4E5}" "pv"
   StrCmp $0 "" +2

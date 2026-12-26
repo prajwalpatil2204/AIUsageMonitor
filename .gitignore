@@ -15,5 +15,5 @@ target/
 .idea/
 .DS_Store
 
-# Local build outputs (the installer is kept intentionally)
-release/*.exe.tmp
+# Local build outputs
+release/
