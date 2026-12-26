@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
-use tauri_plugin_autostart::{AutostartExt, MacosLauncher};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 
 // ---------------------------------------------------------------------------
@@ -428,19 +428,21 @@ fn cursor_monitor(monitors: &[tauri::Monitor]) -> Option<tauri::Monitor> {
 #[cfg(windows)]
 fn set_window_opacity(window: &tauri::WebviewWindow, opacity: f64) {
     use windows::Win32::Foundation::COLORREF;
-    use windows::Win32::Graphics::Gdi::ULW_ALPHA;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
     };
+    // tauri returns its own `windows` crate version's HWND; reinterpret the raw
+    // pointer as ours so both crate versions never have to agree on types.
     let hwnd = match window.hwnd() {
-        Ok(h) => h,
+        Ok(h) => windows::Win32::Foundation::HWND(h.0),
         Err(_) => return,
     };
     unsafe {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize | WS_EX_LAYERED.0 as isize);
         let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF::default(), alpha, ULW_ALPHA);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF::default(), alpha, LWA_ALPHA);
     }
 }
 
@@ -449,7 +451,7 @@ fn set_window_opacity(window: &tauri::WebviewWindow, opacity: f64) {
 fn make_window_no_activate(window: &tauri::WebviewWindow) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE};
     let hwnd = match window.hwnd() {
-        Ok(h) => h,
+        Ok(h) => windows::Win32::Foundation::HWND(h.0),
         Err(_) => return,
     };
     unsafe {
@@ -555,8 +557,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .items(&[&open_item, &overlay_item, &refresh_item, &settings_item, &autostart_item, &quit_item])
         .build()?;
 
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
-        .unwrap_or_else(|_| app.default_window_icon().cloned().unwrap_or_default());
+    let icon = match tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+        Ok(icon) => icon,
+        // Fall back to the bundled window icon; the generated file is always
+        // valid, so this arm only compiles the safety net.
+        Err(_) => app.default_window_icon().cloned().ok_or_else(|| {
+            tauri::Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "no icon available"))
+        })?,
+    };
 
     TrayIconBuilder::with_id("main")
         .icon(icon)
