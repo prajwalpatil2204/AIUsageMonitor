@@ -9,7 +9,7 @@ Unicode true
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "1.0.4"
+  !define VERSION "1.0.5"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..${PATH_SEP}target${PATH_SEP}x86_64-pc-windows-msvc${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"

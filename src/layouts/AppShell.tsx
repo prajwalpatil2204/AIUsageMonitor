@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity,
   BarChart3,
@@ -9,7 +10,10 @@ import {
   LayoutDashboard,
   Layers,
   PanelBottom,
+  Minus,
   Settings as SettingsIcon,
+  Square,
+  X,
 } from "lucide-react";
 import type { MonitorStatus } from "../types";
 import { classNames, formatRelative } from "../services/format";
@@ -34,6 +38,24 @@ const NAV: Array<{ key: PageKey; label: string; icon: ReactNode; hint: string }>
   { key: "alerts", label: "Alerts", icon: <Bell size={16} />, hint: "Thresholds & rules" },
   { key: "settings", label: "Settings", icon: <SettingsIcon size={16} />, hint: "Configuration" },
 ];
+
+/** Minimize / maximize / close for the frameless window. */
+function WindowControls() {
+  const win = getCurrentWindow();
+  return (
+    <div className="flex items-center gap-1 ml-1 pl-3 border-l" style={{ borderColor: "var(--border)" }}>
+      <button className="btn" title="Minimize" aria-label="Minimize" onClick={() => void win.minimize()}>
+        <Minus size={14} />
+      </button>
+      <button className="btn" title="Maximize or restore" aria-label="Maximize or restore" onClick={() => void win.toggleMaximize()}>
+        <Square size={12} />
+      </button>
+      <button className="btn" title="Close to tray" aria-label="Close" onClick={() => void win.close()}>
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
 
 export function AppShell({
   page,
@@ -93,6 +115,7 @@ export function AppShell({
           <button className="btn btn-primary" onClick={onCollect} disabled={collecting}>
             {collecting ? "Collecting…" : "Collect now"}
           </button>
+          <WindowControls />
         </div>
       </header>
 
