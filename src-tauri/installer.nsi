@@ -12,18 +12,23 @@ ManifestDPIAware true
   !define VERSION "1.0.0"
 !endif
 !ifndef EXE_PATH
-  !define EXE_PATH "../target/x86_64-pc-windows-msvc/release/ai-usage-monitor.exe"
+  !define EXE_PATH "..${PATH_SEP}target${PATH_SEP}x86_64-pc-windows-msvc${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"
 !endif
 !ifndef ICON_DIR
   !define ICON_DIR "icons"
 !endif
+; Path separator for compile-time file directives. Windows makensis requires
+; backslashes in File/Icon paths; override with -DPATH_SEP=/ elsewhere.
+!ifndef PATH_SEP
+  !define PATH_SEP "\"
+!endif
 ; Output directory for the setup exe. Override with -DOUT_DIR=<abs path>.
 !ifndef OUT_DIR
-  !define OUT_DIR "../release"
+  !define OUT_DIR "..${PATH_SEP}release"
 !endif
 ; WebView2 bootstrapper to bundle when present. Override with -DWEBVIEW2_SETUP.
 !ifndef WEBVIEW2_SETUP
-  !define WEBVIEW2_SETUP "../MicrosoftEdgeWebview2Setup.exe"
+  !define WEBVIEW2_SETUP "..${PATH_SEP}MicrosoftEdgeWebview2Setup.exe"
 !endif
 
 !define APPNAME "AI Usage Monitor"
@@ -31,7 +36,7 @@ ManifestDPIAware true
 !define EXEFILE "AI Usage Monitor.exe"
 
 Name "${APPNAME} ${VERSION}"
-OutFile "${OUT_DIR}/AIUsageMonitor_${VERSION}_x64-setup.exe"
+OutFile "${OUT_DIR}${PATH_SEP}AIUsageMonitor_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\AIUsageMonitor"
 InstallDirRegKey HKCU "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel user
@@ -43,11 +48,11 @@ VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "MIT License"
 
-!define MUI_ICON   "${ICON_DIR}/icon.ico"
-!define MUI_UNICON "${ICON_DIR}/icon.ico"
+!define MUI_ICON   "${ICON_DIR}${PATH_SEP}icon.ico"
+!define MUI_UNICON "${ICON_DIR}${PATH_SEP}icon.ico"
 !define MUI_HEADERIMAGE
-!define MUI_HEADERIMAGE_BITMAP "${ICON_DIR}/installer-header.bmp"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "${ICON_DIR}/installer-sidebar.bmp"
+!define MUI_HEADERIMAGE_BITMAP "${ICON_DIR}${PATH_SEP}installer-header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${ICON_DIR}${PATH_SEP}installer-sidebar.bmp"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXEFILE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APPNAME}"
