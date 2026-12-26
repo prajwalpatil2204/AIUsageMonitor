@@ -49,8 +49,20 @@ jobs:
           choco install nsis -y --no-progress
           $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis -ErrorAction Stop).Source }
-          Set-Location src-tauri
-          & $makensis -V4 '-DVERSION=1.0.0' '-DEXE_PATH=../ai-usage-monitor.exe' 'installer.nsi'
+          $repo = $env:GITHUB_WORKSPACE
+          if (-not (Test-Path "$repo\src-tauri\icons\installer-sidebar.bmp")) { throw "installer bitmaps missing from checkout" }
+          New-Item -ItemType Directory -Force "$repo\release" | Out-Null
+          Get-ChildItem "$repo\src-tauri\icons" | Select-Object Name, Length
+          $nsisArgs = @(
+            '-V4',
+            '-DVERSION=1.0.0',
+            "-DEXE_PATH=$repo\ai-usage-monitor.exe",
+            "-DICON_DIR=$repo\src-tauri\icons",
+            "-DOUT_DIR=$repo\release",
+            "-DWEBVIEW2_SETUP=$repo\MicrosoftEdgeWebview2Setup.exe",
+            'src-tauri/installer.nsi'
+          )
+          & $makensis @nsisArgs
 
       - name: Upload exe
         uses: actions/upload-artifact@v4

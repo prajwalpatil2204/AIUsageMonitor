@@ -1,5 +1,6 @@
 ; AI Usage Monitor — NSIS installer (per-user)
-; Build:  makensis -V4 -DVERSION=1.0.0 -DEXE_PATH=<path-to-built.exe> src-tauri/installer.nsi
+; Build:  makensis -DVERSION=1.0.0 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons> \
+;          -DOUT_DIR=<abs out> src-tauri/installer.nsi
 ; The exe path comes from the cargo xwin release build; icons/BMPs live in
 ; src-tauri/icons. If MicrosoftEdgeWebview2Setup.exe sits next to this script
 ; it is bundled and used to install the WebView2 runtime when missing.
@@ -16,13 +17,21 @@ ManifestDPIAware true
 !ifndef ICON_DIR
   !define ICON_DIR "icons"
 !endif
+; Output directory for the setup exe. Override with -DOUT_DIR=<abs path>.
+!ifndef OUT_DIR
+  !define OUT_DIR "../release"
+!endif
+; WebView2 bootstrapper to bundle when present. Override with -DWEBVIEW2_SETUP.
+!ifndef WEBVIEW2_SETUP
+  !define WEBVIEW2_SETUP "../MicrosoftEdgeWebview2Setup.exe"
+!endif
 
 !define APPNAME "AI Usage Monitor"
 !define APPID   "{8F4A6C1E-2B7D-4E93-9C55-A1B2C3D4E5F6}"
 !define EXEFILE "AI Usage Monitor.exe"
 
 Name "${APPNAME} ${VERSION}"
-OutFile "../release/AIUsageMonitor_${VERSION}_x64-setup.exe"
+OutFile "${OUT_DIR}/AIUsageMonitor_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\AIUsageMonitor"
 InstallDirRegKey HKCU "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel user
@@ -63,8 +72,8 @@ Section "Install"
 
   ; WebView2 runtime bootstrap — bundled only when the bootstrapper has been
   ; staged next to the repo root before compiling.
-  !if /FileExists "../MicrosoftEdgeWebview2Setup.exe"
-    File "../MicrosoftEdgeWebview2Setup.exe"
+  !if /FileExists "${WEBVIEW2_SETUP}"
+    File "${WEBVIEW2_SETUP}"
   !endif
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4E5}" "pv"
   ReadRegStr $1 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4E5}" "pv"
