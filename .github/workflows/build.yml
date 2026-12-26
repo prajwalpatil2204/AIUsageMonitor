@@ -46,11 +46,9 @@ jobs:
       - name: Build NSIS installer
         shell: pwsh
         run: |
-          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-          if (-not $makensis) {
-            choco install nsis -y --no-progress
-            $makensis = "$env:ProgramFiles(x86)/NSIS/makensis.exe"
-          }
+          choco install nsis -y --no-progress
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis -ErrorAction Stop).Source }
           & $makensis -V4 -DVERSION=1.0.0 -DEXE_PATH=ai-usage-monitor.exe -DICON_DIR=src-tauri\icons src-tauri/installer.nsi
 
       - name: Upload exe
