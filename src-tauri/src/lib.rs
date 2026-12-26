@@ -639,7 +639,8 @@ pub fn run() {
         append_startup_log(&msg);
         show_fatal_error(&msg);
     }));
-    append_startup_log("process starting");
+    set_phase("process starting");
+    spawn_startup_watchdog();
     // Resolve directories before any Tauri machinery so logging works even if
     // the UI fails to start.
     let env = PathEnv::from_process();
@@ -661,7 +662,7 @@ pub fn run() {
         fatal(&format!("failed to run database migrations: {e}"));
         return;
     }
-    append_startup_log("database opened and migrated");
+    set_phase("database opened and migrated");
 
     let settings = AppSettings::load(&db);
     let state = Arc::new(AppState {
@@ -741,7 +742,34 @@ pub fn run() {
         ])
         .setup(move |app| {
             set_app_handle(app.handle().clone());
+
+            // Windows are declared with create:false so they are built here,
+            // instrumented: WebView2 environment creation is where startup
+            // can silently stall, and this makes the exact phase visible.
+            let webview_data_dir = state_for_setup.env.app_data_dir().join("WebView2");
+            for cfg in app.config().app.windows.clone() {
+                let label = cfg.label.clone();
+                let (creating, created) = if label == "main" {
+                    ("setup: creating main window", "setup: main window created")
+                } else {
+                    ("setup: creating overlay window", "setup: overlay window created")
+                };
+                set_phase(creating);
+                let built = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)
+                    .map(|b| b.data_directory(webview_data_dir.clone()))
+                    .and_then(|b| b.build());
+                if let Err(e) = built {
+                    let msg = format!("failed to create the '{label}' window: {e}");
+                    append_startup_log(&msg);
+                    show_fatal_error(&msg);
+                    return Err(e.into());
+                }
+                set_phase(created);
+            }
+
+            set_phase("setup: building tray icon");
             build_tray(app)?;
+            set_phase("setup: tray icon built");
 
             // Start minimized / overlay visibility from settings.
             let settings = state_for_setup.settings();
@@ -761,6 +789,7 @@ pub fn run() {
             apply_overlay_settings(&state_for_setup);
 
             // Background collection + file watching.
+            set_phase("setup: starting background workers");
             start_background_workers(state_for_setup.clone());
 
             // Close-to-tray for the main window.
@@ -777,7 +806,7 @@ pub fn run() {
                     }
                 });
             }
-            append_startup_log("setup complete");
+            set_phase("startup complete");
             Ok(())
         });
 
@@ -792,6 +821,41 @@ pub fn run() {
 // Startup diagnostics: anything that can kill the app before a window
 // appears must be logged and shown to the user, never swallowed.
 // ---------------------------------------------------------------------------
+
+/// Startup phase mirror for the watchdog; every set_phase also logs.
+static STARTUP_PHASE: std::sync::Mutex<&'static str> = std::sync::Mutex::new("starting");
+
+fn set_phase(phase: &'static str) {
+    if let Ok(mut slot) = STARTUP_PHASE.lock() {
+        *slot = phase;
+    }
+    append_startup_log(phase);
+}
+
+fn startup_phase() -> String {
+    STARTUP_PHASE
+        .lock()
+        .map(|p| (*p).to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+/// A silent startup hang (e.g. WebView2 environment creation wedging) must
+/// become visible: after 90s without reaching the end of setup, show a
+/// dialog naming the phase and exit so the single-instance lock is released.
+fn spawn_startup_watchdog() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(90));
+        let phase = startup_phase();
+        if phase != "startup complete" {
+            append_startup_log(&format!("watchdog: startup stuck at '{phase}'"));
+            show_fatal_error(&format!(
+                "AI Usage Monitor is stuck while starting up.\n\nStage: {phase}\n\n\
+                 Please reinstall the app. If this message appears again, send the file\n                 %LOCALAPPDATA%\\AIUsageMonitor\\startup.log to the developer."
+            ));
+            std::process::exit(2);
+        }
+    });
+}
 
 /// Append-only startup log next to the app data dir; survives even if the
 /// tracing subscriber never initializes.
