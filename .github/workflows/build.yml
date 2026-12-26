@@ -49,7 +49,8 @@ jobs:
           choco install nsis -y --no-progress
           $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis -ErrorAction Stop).Source }
-          & $makensis -V4 '-DVERSION=1.0.0' '-DEXE_PATH=../ai-usage-monitor.exe' src-tauri/installer.nsi
+          Set-Location src-tauri
+          & $makensis -V4 '-DVERSION=1.0.0' '-DEXE_PATH=../ai-usage-monitor.exe' 'installer.nsi'
 
       - name: Upload exe
         uses: actions/upload-artifact@v4
