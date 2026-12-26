@@ -1,0 +1,66 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Rust tests (core)
+        run: cargo test -p aim-core
+
+      - name: Frontend build
+        run: |
+          npm ci
+          npm run build:fast
+
+      - name: Build desktop shell (release)
+        run: cargo build --release -p ai-usage-monitor
+
+      - name: Prepare installer staging
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item target/release/ai-usage-monitor.exe .
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = "$env:ProgramFiles(x86)/NSIS/makensis.exe"
+          }
+          & $makensis -V4 -DVERSION=1.0.0 -DEXE_PATH=ai-usage-monitor.exe -DICON_DIR=src-tauri\icons src-tauri/installer.nsi
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-usage-monitor-exe
+          path: target/release/ai-usage-monitor.exe
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-usage-monitor-installer
+          path: release/AIUsageMonitor_*_x64-setup.exe
