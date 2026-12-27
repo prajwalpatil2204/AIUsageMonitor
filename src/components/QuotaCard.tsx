@@ -115,6 +115,9 @@ export function QuotaRow({
         />
       )}
 
+      {/* Without a reading the header line already says why; the short overlay
+          has no room to repeat it. */}
+      {(!compact || hasValue) && (
       <div className="flex items-center justify-between gap-3 text-[11px] text-muted">
         <span className="inline-flex items-center gap-1.5 truncate">
           <span
@@ -149,6 +152,7 @@ export function QuotaRow({
           </span>
         )}
       </div>
+      )}
 
       {!compact && quota.detail && (
         <p className="text-[11px] text-subtle leading-relaxed">{quota.detail}</p>

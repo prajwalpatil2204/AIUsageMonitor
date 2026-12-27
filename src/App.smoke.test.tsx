@@ -30,6 +30,15 @@ describe("App preview-mode smoke", () => {
     expect((await screen.findAllByText(/Claude/i)).length).toBeGreaterThanOrEqual(1);
   });
 
+  it("returns to the provider list when Providers is clicked on a detail page", async () => {
+    window.location.hash = "#/providers:anthropic";
+    render(<App />);
+    expect(await screen.findByText("Back to providers")).toBeTruthy();
+    const nav = screen.getAllByRole("button").find((b) => b.textContent?.startsWith("Providers"));
+    fireEvent.click(nav!);
+    await waitFor(() => expect(screen.queryByText("Back to providers")).toBeNull());
+  });
+
   it("renders the standalone overlay route from #/overlay", async () => {
     window.location.hash = "#/overlay";
     try {

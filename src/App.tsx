@@ -74,7 +74,9 @@ export default function App() {
 
   const navigate = useCallback((next: PageKey) => {
     setPage(next);
-    if (next !== "providers") setSelectedProvider(null);
+    // The sidebar always opens a page itself, so "Providers" also leaves an
+    // open provider detail.
+    setSelectedProvider(null);
   }, []);
 
   const openProvider = useCallback((providerId: string) => {
