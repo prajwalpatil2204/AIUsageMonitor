@@ -18,7 +18,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 rusqlite = { version = "0.32", features = ["bundled", "chrono", "functions", "backup"] }
 dirs = "7"
-notify = "7"
+notify = "9"
 tempfile = "3"
 
 # LTO is off to keep the memory needed for linking low.
