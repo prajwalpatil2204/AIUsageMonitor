@@ -2,6 +2,17 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.2.1] - 2026-12-27
+
+### Fixed
+
+- The rings stay visible while the Start menu or the search is open. Windows
+  lifts the taskbar above other apps for that, which covered the rings.
+
+### Changed
+
+- Newer versions of the libraries the app is built with.
+
 ## [1.2.0] — 2026-12-27
 
 ### Added

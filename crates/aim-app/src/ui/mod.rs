@@ -565,6 +565,10 @@ impl Ui {
         let Some(hwnd) = win::hwnd_of(rings.window()) else {
             return Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.place_rings()));
         };
+        if !taskbar::exists(hwnd) {
+            // The taskbar was closed and took the window along.
+            return Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.replace_rings()));
+        }
         let settings = self.settings.borrow().taskbar.clone();
         let Some(bar) = taskbar::visible() else {
             self.hide_hint();
@@ -581,6 +585,16 @@ impl Ui {
         rings.set_names(names);
         bar.show(hwnd, start, if names { full } else { short });
         set_scale(rings.window(), bar.factor);
+    }
+
+    fn replace_rings(&self) {
+        let gone = |r: &TaskbarWindow| win::hwnd_of(r.window()).is_some_and(|hwnd| !taskbar::exists(hwnd));
+        if self.rings.borrow().as_ref().is_some_and(gone) {
+            self.hide_hint();
+            let window = self.rings.borrow_mut().take();
+            drop(window);
+            self.show_rings();
+        }
     }
 
     fn on_ring_hovered(&self, id: &str, on: bool, center: f64) {

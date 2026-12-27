@@ -1,12 +1,12 @@
 ; AI Usage Monitor — NSIS installer (per-user)
-; Build:  makensis -DVERSION=1.2.0 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons>
+; Build:  makensis -DVERSION=1.2.1 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons>
 ;          -DOUT_DIR=<abs out> crates/aim-app/installer.nsi
 
 Unicode true
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "1.2.0"
+  !define VERSION "1.2.1"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..${PATH_SEP}..${PATH_SEP}target${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"
