@@ -16,7 +16,7 @@ chrono = { version = "0.4", features = ["serde", "clock", "std"], default-featur
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
-rusqlite = { version = "0.32", features = ["bundled", "chrono", "functions", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "chrono", "functions", "backup"] }
 dirs = "7"
 notify = "7"
 tempfile = "3"
