@@ -13,6 +13,7 @@ mod backend;
 mod charts;
 mod format;
 mod state;
+mod taskbar;
 mod ui;
 mod win;
 
