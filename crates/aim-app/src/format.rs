@@ -103,6 +103,16 @@ pub fn countdown(seconds: i64) -> String {
     }
 }
 
+/// An estimate must not look exact: "~1h 20m", "~5h 30m", "~1d 4h".
+pub fn rough_countdown(seconds: i64) -> String {
+    let step = match seconds {
+        i64::MIN..=10_799 => 5 * 60,
+        10_800..=86_399 => 30 * 60,
+        _ => 60 * 60,
+    };
+    format!("~{}", countdown(((seconds + step / 2) / step * step).max(step)))
+}
+
 pub fn countdown_to(ts: Option<&str>, now: DateTime<Utc>) -> String {
     ts.and_then(parse_ts).map(|t| countdown((t - now).num_seconds())).unwrap_or_else(|| DASH.into())
 }
@@ -304,6 +314,14 @@ mod tests {
         assert_eq!(usd(0.0012), "$0.0012");
         assert_eq!(usd(38.014), "$38.01");
         assert_eq!(usd(12_345.6), "$12,346");
+    }
+
+    #[test]
+    fn estimates_are_rounded() {
+        assert_eq!(rough_countdown(0), "~5m");
+        assert_eq!(rough_countdown(4_700), "~1h 20m");
+        assert_eq!(rough_countdown(19_000), "~5h 30m");
+        assert_eq!(rough_countdown(101_000), "~1d 4h");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::db::Database;
 use crate::error::Result;
 use crate::types::*;
 use crate::util_time::{now_utc, parse_ts};
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -609,6 +609,42 @@ pub fn latest_quotas(db: &Database) -> Result<Vec<QuotaRecord>> {
     out.retain(|r| {
         !(r.source == QuotaSource::Unavailable && reported.contains(r.provider_id.as_str()))
     });
+    Ok(out)
+}
+
+/// A percentage the provider reported, and the reset it named with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuotaReading {
+    pub at: DateTime<Utc>,
+    pub used_percent: f64,
+    pub resets_at: DateTime<Utc>,
+}
+
+/// Every reading of the same limit as `q` since `from`, oldest first.
+pub fn window_readings(db: &Database, q: &QuotaRecord, from: DateTime<Utc>) -> Result<Vec<QuotaReading>> {
+    let window = super::window_key(
+        q.provider_id.as_str(),
+        q.tool_id.as_ref().map(|t| t.as_str()),
+        q.model_id.as_deref(),
+        q.window_type,
+        &q.label,
+    );
+    let mut stmt = db.connection().prepare(
+        "SELECT IFNULL(observed_at, collected_at), used_percent, resets_at
+         FROM quota_snapshots
+         WHERE window_id = ?1 AND collected_at >= ?2 AND used_percent IS NOT NULL AND resets_at IS NOT NULL
+         ORDER BY 1",
+    )?;
+    let rows = stmt.query_map([window, from.to_rfc3339_opts(SecondsFormat::Secs, true)], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (at, used_percent, resets_at) = row?;
+        if let (Some(at), Some(resets_at)) = (parse_ts(&at), parse_ts(&resets_at)) {
+            out.push(QuotaReading { at, used_percent, resets_at });
+        }
+    }
     Ok(out)
 }
 

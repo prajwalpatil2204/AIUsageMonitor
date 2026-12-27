@@ -12,7 +12,7 @@ use crate::notifications::{self, PendingNotification};
 use crate::paths::PathEnv;
 use crate::providers::common::http::HttpClient;
 use crate::providers::{registry, CollectContext, ProviderAdapter, ProviderConfig};
-use crate::quota::{build_overview, QuotaOverview};
+use crate::quota::{add_forecasts, build_overview, QuotaOverview};
 use crate::security::SecretStore;
 use crate::settings::{AppSettings, NotificationSettings};
 use crate::types::*;
@@ -558,7 +558,10 @@ impl<'a> Engine<'a> {
     /// Current quota view used by the overlay and dashboard.
     pub fn quota_overview(&self) -> Result<QuotaOverview> {
         let stored = repo::queries::latest_quotas(self.db)?;
-        Ok(build_overview(stored, chrono::Utc::now(), self.settings.stale_after_secs))
+        let now = chrono::Utc::now();
+        let mut overview = build_overview(stored, now, self.settings.stale_after_secs);
+        add_forecasts(self.db, overview.providers.iter_mut().flat_map(|p| &mut p.quotas), now)?;
+        Ok(overview)
     }
 
     /// Applies the configured retention policy (never deletes history when the

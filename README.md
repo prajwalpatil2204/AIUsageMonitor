@@ -24,6 +24,9 @@ The installer is not signed, so Windows may say "Windows protected your PC". Cho
 - **Quota monitoring** — provider-reported quota windows (e.g. Claude 5-hour and
   weekly limits, Codex primary/secondary rate limits) with reset countdowns and
   "tightest window" highlighting.
+- **"When will I run out?"** — an estimate, from your recent pace, of whether a
+  limit runs out before it resets. It is marked as an estimate and only made from
+  percentages the provider reported.
 - **Usage history** — per-request token counts and costs rolled up daily, filterable
   by provider, tool, model and date range.
 - **Model directory** — every model you have used, with readable display names,

@@ -11,7 +11,7 @@ use crate::db::repo::queries::{self, ModelUsageRow, ProviderUsageRow, SessionRow
 use crate::db::Database;
 use crate::error::Result;
 use crate::pricing;
-use crate::quota::{build_overview, ProviderQuotaBlock};
+use crate::quota::{add_forecasts, build_overview, ProviderQuotaBlock};
 use crate::types::*;
 use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -171,7 +171,8 @@ pub fn opencode_overview(db: &Database, days: i64, stale_after_secs: i64) -> Res
             id == ProviderId::OPENCODE || used_providers.iter().any(|p| p == id)
         })
         .collect();
-    let provider_quotas = build_overview(used_quotas, now, stale_after_secs).providers;
+    let mut provider_quotas = build_overview(used_quotas, now, stale_after_secs).providers;
+    add_forecasts(db, provider_quotas.iter_mut().flat_map(|p| &mut p.quotas), now)?;
 
     let window_from = filter_window.from.clone().unwrap_or_default();
     let shared_with_claude_code: i64 = db.connection().query_row(

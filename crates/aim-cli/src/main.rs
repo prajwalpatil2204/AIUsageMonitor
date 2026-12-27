@@ -10,10 +10,11 @@ use aim_core::db::Database;
 use aim_core::engine::Engine;
 use aim_core::paths::PathEnv;
 use aim_core::providers::common::http::UreqClient;
-use aim_core::quota::build_overview;
+use aim_core::quota::{build_overview, Forecast};
 use aim_core::security::default_secret_store;
 use aim_core::settings::AppSettings;
 use aim_core::usage;
+use aim_core::util_time::{human_countdown, seconds_until};
 use aim_core::APP_VERSION;
 use std::path::PathBuf;
 
@@ -197,6 +198,16 @@ fn cmd_status(engine: &Engine<'_>, db: &Database) -> i32 {
                         q.record.availability.as_str(),
                         q.reset_countdown.as_deref().map(|c| format!("  resets in {c}")).unwrap_or_default()
                     );
+                    match &q.forecast {
+                        Some(Forecast::RunsOut { at }) => {
+                            let left = seconds_until(at, chrono::Utc::now()).map(human_countdown).unwrap_or_default();
+                            println!("      estimate: runs out in {left} at the recent pace");
+                        }
+                        Some(Forecast::LastsUntilReset) => {
+                            println!("      estimate: lasts until the reset at the recent pace");
+                        }
+                        None => {}
+                    }
                     if let Some(d) = &q.record.detail {
                         println!("      {d}");
                     }
