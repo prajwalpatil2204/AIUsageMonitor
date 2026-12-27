@@ -299,25 +299,29 @@ impl Taskbar {
         win::style_panel(hwnd);
         unsafe {
             // A window always stays above its owner.
-            let above = self.own(hwnd) || is_above(hwnd, self.hwnd);
-            if !above || !IsWindowVisible(hwnd).as_bool() {
+            let linked = LINKED.get() == Some((hwnd, self.hwnd));
+            if !IsWindowVisible(hwnd).as_bool() || !(linked || is_above(hwnd, self.hwnd)) {
                 move_to(hwnd, target);
             } else if rect_of(hwnd) != Some(target) {
                 let (w, h) = (target.right - target.left, target.bottom - target.top);
                 let _ = SetWindowPos(hwnd, None, target.left, target.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
             }
+            // A lifted taskbar is in another layer, and never below the rings.
+            if !linked && is_above(hwnd, self.hwnd) {
+                self.link(hwnd);
+            }
         }
     }
 
-    /// Makes the taskbar the owner of the rings, and tells whether it already
-    /// was. Windows refuses this while the Start menu is open, so it is checked
-    /// every time.
-    unsafe fn own(&self, hwnd: HWND) -> bool {
-        let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| owner == self.hwnd);
-        if !owned {
-            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, self.hwnd.0 as isize);
+    /// Makes the taskbar the owner of the rings, once. The taskbar must not be
+    /// lifted at that moment: Windows would refuse, and leave the rings in the
+    /// upper layer. It also reports no owner while the taskbar is lifted, so the
+    /// link is remembered instead of asked for.
+    unsafe fn link(&self, hwnd: HWND) {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, self.hwnd.0 as isize);
+        if GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| owner == self.hwnd) {
+            LINKED.set(Some((hwnd, self.hwnd)));
         }
-        owned
     }
 
     /// Puts the info box next to the taskbar. `center` is the middle of the ring
@@ -373,6 +377,8 @@ unsafe fn is_above(hwnd: HWND, other: HWND) -> bool {
 thread_local! {
     /// The taskbar the hooks below belong to, and the hooks.
     static FOLLOWED: Cell<Option<(HWND, [HWINEVENTHOOK; 3])>> = const { Cell::new(None) };
+    /// The window of the rings and the taskbar that owns it.
+    static LINKED: Cell<Option<(HWND, HWND)>> = const { Cell::new(None) };
 }
 
 /// Reacts at once when the taskbar moves above the rings, hides itself or

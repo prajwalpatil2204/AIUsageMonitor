@@ -580,7 +580,7 @@ impl Ui {
             return taskbar::hide(hwnd);
         };
         if self.rings_bar.replace(Some(bar.id())).is_some_and(|id| id != bar.id()) {
-            // A restarted taskbar does not accept the window of the old one.
+            // The old window may have been left in the layer of a lifted taskbar.
             return self.replace_rings_soon();
         }
         rings.set_vertical(bar.vertical);
