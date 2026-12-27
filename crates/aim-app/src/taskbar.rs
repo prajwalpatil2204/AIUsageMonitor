@@ -275,6 +275,11 @@ pub fn hide(hwnd: HWND) {
 }
 
 impl Taskbar {
+    /// Changes when Windows restarts the taskbar.
+    pub fn id(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+
     /// Finds room for the rings. The lengths are logical pixels; the result is
     /// the start in physical pixels and whether the names fit.
     pub fn find_room(&self, full: Option<f64>, short: f64, wanted: TaskbarPosition) -> Option<(i32, bool)> {
@@ -305,8 +310,8 @@ impl Taskbar {
     }
 
     /// Makes the taskbar the owner of the rings, and tells whether it already
-    /// was. Windows refuses this while the Start menu is open, and a restarted
-    /// taskbar owns nothing, so it is checked every time.
+    /// was. Windows refuses this while the Start menu is open, so it is checked
+    /// every time.
     unsafe fn own(&self, hwnd: HWND) -> bool {
         let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| owner == self.hwnd);
         if !owned {
