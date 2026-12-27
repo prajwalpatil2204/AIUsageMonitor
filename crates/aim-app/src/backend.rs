@@ -15,7 +15,7 @@ use aim_core::settings::AppSettings;
 use aim_core::types::*;
 use aim_core::usage::{self, DashboardSummary, ModelDirectoryEntry, OpenCodeOverview, SessionDetail};
 use aim_core::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
@@ -297,6 +297,17 @@ pub fn get_quota_overview(state: &AppState) -> CmdResult<QuotaOverview> {
     let db = lock(state)?;
     let engine = state.engine(&db);
     map_err(engine.quota_overview())
+}
+
+/// Tokens used today by each provider that has no current limit to show.
+pub fn get_tokens_today(state: &AppState, overview: &QuotaOverview) -> CmdResult<HashMap<String, i64>> {
+    let db = lock(state)?;
+    overview
+        .providers
+        .iter()
+        .filter(|p| p.tightest_remaining_percent.is_none())
+        .map(|p| Ok((p.provider_id.clone(), map_err(usage::tokens_today(&db, &p.provider_id))?)))
+        .collect()
 }
 
 pub fn get_session_detail(state: &AppState, session_id: String) -> CmdResult<SessionDetail> {

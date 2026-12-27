@@ -27,7 +27,7 @@ pub struct OverlaySettings {
     pub opacity: f64,
     pub show_reset_times: bool,
     pub show_progress_bars: bool,
-    /// Provider ids hidden from the overlay (empty = show all).
+    /// Provider ids hidden from the overlay and the taskbar (empty = show all).
     pub hidden_providers: Vec<String>,
     /// Overlay scale factor for high-DPI desktops (1.0 = 100%).
     pub scale: f64,
@@ -62,6 +62,30 @@ impl Default for OverlaySettings {
             hidden_providers: Vec::new(),
             scale: 1.0,
         }
+    }
+}
+
+/// Rings on the taskbar, one for each provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskbarSettings {
+    pub enabled: bool,
+    /// Provider name and what is left, next to each ring.
+    pub show_names: bool,
+    pub position: TaskbarPosition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskbarPosition {
+    /// The free left end of a centered taskbar, otherwise next to the clock.
+    Auto,
+    NearClock,
+}
+
+impl Default for TaskbarSettings {
+    fn default() -> Self {
+        TaskbarSettings { enabled: true, show_names: true, position: TaskbarPosition::Auto }
     }
 }
 
@@ -123,6 +147,7 @@ pub struct AppSettings {
     /// Show API-equivalent cost estimates next to token usage.
     pub show_cost_estimates: bool,
     pub overlay: OverlaySettings,
+    pub taskbar: TaskbarSettings,
     pub notifications: NotificationSettings,
     pub retention: RetentionSettings,
     /// Provider ids that are disabled by the user.
@@ -144,6 +169,7 @@ impl Default for AppSettings {
             theme: Theme::System,
             show_cost_estimates: true,
             overlay: OverlaySettings::default(),
+            taskbar: TaskbarSettings::default(),
             notifications: NotificationSettings::default(),
             retention: RetentionSettings::default(),
             disabled_providers: Vec::new(),

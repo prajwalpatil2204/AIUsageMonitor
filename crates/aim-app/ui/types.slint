@@ -41,6 +41,22 @@ export struct QuotaBlock {
     rows: [QuotaRow],
 }
 
+/// One provider on the taskbar.
+export struct Ring {
+    id: string,
+    name: string,
+    /// Percent used, or a dash when there is no current limit.
+    value: string,
+    /// "69% left" or "1.2M today"
+    sub: string,
+    /// Used part of the ring as a path in a 100 x 100 box.
+    arc: string,
+    tone: Tone,
+    stale: bool,
+    /// Everything in one sentence, for screen readers.
+    label: string,
+}
+
 export struct Series { name: string, color: color, line: string, area: string }
 export struct Tick { at: float, text: string }
 export struct HoverLine { name: string, value: string, color: color }

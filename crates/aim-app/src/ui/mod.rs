@@ -1,4 +1,4 @@
-//! Tray icon, overlay and dashboard.
+//! Tray icon, taskbar rings, overlay and dashboard.
 //!
 //! Windows live on the main thread. Database work runs on one worker thread and
 //! hands its result back, so the interface never waits for a collection. The
@@ -15,6 +15,7 @@ mod gen {
 use crate::backend::{self, ProviderDetail, ProviderInfo};
 use crate::format as f;
 use crate::state::{monitor_status, run_collection, start_background_workers, AppState};
+use crate::taskbar;
 use crate::win;
 use aim_core::db::repo::queries::{AlertConfigRow, NotificationRow, SessionRow, UsageFilter};
 use aim_core::engine::MonitorStatus;
@@ -29,6 +30,7 @@ use settings::{Change, Extra};
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, SharedString, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
@@ -44,15 +46,19 @@ const TICK: Duration = Duration::from_secs(5);
 const WINDOW_RETRY: Duration = Duration::from_millis(10);
 /// How often a placed overlay is checked and corrected, see `check_overlay`.
 const OVERLAY_CHECKS: u8 = 5;
+/// How often the rings follow changes of the taskbar that Windows does not announce.
+const RINGS_CHECK: Duration = Duration::from_secs(1);
+/// How long the pointer rests on a ring before the info box appears.
+const HINT_DELAY: Duration = Duration::from_millis(350);
 
 type Job = Box<dyn FnOnce(&AppState) + Send>;
 type Outcome<T> = Result<T, String>;
 
 thread_local! {
     static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
-    /// True while the overlay is being created: `run` gives its window other
-    /// attributes than the dashboard.
-    static CREATING_OVERLAY: Cell<bool> = const { Cell::new(false) };
+    /// True while the overlay or the rings are being created: `run` gives their
+    /// windows other attributes than the dashboard.
+    static CREATING_PANEL: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_ui(action: impl FnOnce(&Rc<Ui>)) {
@@ -65,6 +71,19 @@ fn with_ui(action: impl FnOnce(&Rc<Ui>)) {
 /// Opens the dashboard. Can be called from any thread.
 pub fn request_show() {
     let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.open_main(None)));
+}
+
+/// Moves the rings to the free room on the taskbar. Can be called from any thread.
+fn request_place_rings() {
+    let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.place_rings()));
+}
+
+/// Tells a window the scaling of the monitor it was moved to.
+fn set_scale(window: &slint::Window, factor: f64) {
+    let scale_factor = factor as f32;
+    if (window.scale_factor() - scale_factor).abs() > 0.01 {
+        let _ = window.dispatch_event_with_result(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+    }
 }
 
 /// Shows changed data. Can be called from any thread.
@@ -83,7 +102,7 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
-            if CREATING_OVERLAY.get() {
+            if CREATING_PANEL.get() {
                 attributes.with_active(false).with_skip_taskbar(true)
             } else {
                 attributes
@@ -103,6 +122,12 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         tray: Tray::new()?,
         main: RefCell::default(),
         overlay: RefCell::default(),
+        rings: RefCell::default(),
+        rings_check: Timer::default(),
+        hint: RefCell::default(),
+        hint_delay: Timer::default(),
+        hovered: RefCell::default(),
+        tokens_today: RefCell::default(),
         view: RefCell::default(),
         data: RefCell::default(),
         overview: RefCell::default(),
@@ -202,6 +227,14 @@ struct Ui {
     tray: Tray,
     main: RefCell<Option<MainWindow>>,
     overlay: RefCell<Option<OverlayWindow>>,
+    rings: RefCell<Option<TaskbarWindow>>,
+    rings_check: Timer,
+    hint: RefCell<Option<HintWindow>>,
+    hint_delay: Timer,
+    /// Provider under the pointer and the middle of its ring.
+    hovered: RefCell<Option<(String, f64)>>,
+    /// For the rings of providers without a limit.
+    tokens_today: RefCell<HashMap<String, i64>>,
     view: RefCell<ViewState>,
     /// Data of the current page, kept to sort, search and page without a query.
     data: RefCell<Option<(PageData, MonitorStatus)>>,
@@ -282,6 +315,10 @@ impl Ui {
         if let Some(overlay) = self.overlay.borrow().as_ref() {
             overlay.set_dark(dark);
         }
+        if let Some(rings) = self.rings.borrow().as_ref() {
+            rings.set_dark(win::taskbar_is_dark());
+            rings.set_accent(win::taskbar_has_accent_color());
+        }
     }
 
     // ----------------------------------------------------------------- tray
@@ -292,6 +329,12 @@ impl Ui {
         tray.on_open(|page| with_ui(|ui| ui.open_main(Some(page))));
         tray.on_refresh(|| with_ui(|ui| ui.collect(None)));
         tray.on_toggle_overlay(|| with_ui(|ui| ui.toggle_overlay()));
+        tray.on_toggle_rings(|| {
+            with_ui(|ui| {
+                let on = !ui.settings.borrow().taskbar.enabled;
+                ui.on_change("rings", Change::On(on));
+            })
+        });
         tray.on_toggle_autostart(|| with_ui(|ui| ui.on_change("autostart", Change::On(!win::autostart_enabled()))));
         tray.on_quit(|| {
             let _ = slint::quit_event_loop();
@@ -306,6 +349,7 @@ impl Ui {
     fn show_tray(&self) {
         self.tray.set_autostart(win::autostart_enabled());
         self.tray.set_overlay_visible(self.settings.borrow().overlay.enabled);
+        self.tray.set_rings_visible(self.settings.borrow().taskbar.enabled);
     }
 
     // -------------------------------------------------------------- overlay
@@ -315,19 +359,32 @@ impl Ui {
         self.on_change("overlay", Change::On(on));
     }
 
-    /// Reads the limits for the overlay and the tray icon.
+    /// Reads the limits for the overlay, the taskbar rings and the tray icon.
     fn reload_overlay(&self) {
         self.query(
-            |state| backend::get_quota_overview(state),
+            |state| {
+                let overview = backend::get_quota_overview(state)?;
+                let today = backend::get_tokens_today(state, &overview)?;
+                Outcome::Ok((overview, today))
+            },
             |ui, result| match result {
-                Ok(overview) => {
+                Ok((overview, today)) => {
                     ui.tray.set_summary(views::tray_summary(&overview).into());
                     *ui.overview.borrow_mut() = Some(overview);
+                    *ui.tokens_today.borrow_mut() = today;
                     ui.show_overlay(false);
+                    ui.show_rings();
                 }
                 Err(e) => tracing::warn!(error = %e, "limits not read"),
             },
         );
+    }
+
+    /// Providers left out of the overlay and the rings: hidden there, or switched
+    /// off completely.
+    fn hidden_providers(&self) -> Vec<String> {
+        let settings = self.settings.borrow();
+        [settings.overlay.hidden_providers.as_slice(), &settings.disabled_providers].concat()
     }
 
     /// Creates, updates or removes the overlay. `anchor` moves it back to its
@@ -346,9 +403,9 @@ impl Ui {
 
         let created = self.overlay.borrow().is_none();
         if created {
-            CREATING_OVERLAY.set(true);
+            CREATING_PANEL.set(true);
             let overlay = self.create_overlay();
-            CREATING_OVERLAY.set(false);
+            CREATING_PANEL.set(false);
             match overlay {
                 Ok(overlay) => *self.overlay.borrow_mut() = Some(overlay),
                 Err(e) => return tracing::error!(error = %e, "overlay not created"),
@@ -357,7 +414,7 @@ impl Ui {
         let overlay = self.overlay.borrow();
         let Some(overlay) = overlay.as_ref() else { return };
         let now = Utc::now();
-        let (blocks, message) = views::overlay_blocks(overview, &settings.hidden_providers, settings.compact, now);
+        let (blocks, message) = views::overlay_blocks(overview, &self.hidden_providers(), settings.compact, now);
         overlay.set_compact(settings.compact);
         overlay.set_bars(settings.show_progress_bars);
         overlay.set_resets(settings.show_reset_times);
@@ -411,11 +468,7 @@ impl Ui {
         let height = overlay.get_wanted_height() as f64 * settings.scale;
         let dpi = win::anchor_overlay(hwnd, &settings, OVERLAY_WIDTH * settings.scale, height);
         // The chosen size enlarges everything in the overlay, like a higher DPI.
-        let scale_factor = (dpi * settings.scale) as f32;
-        if (overlay.window().scale_factor() - scale_factor).abs() > 0.01 {
-            let event = slint::platform::WindowEvent::ScaleFactorChanged { scale_factor };
-            let _ = overlay.window().dispatch_event_with_result(event);
-        }
+        set_scale(overlay.window(), dpi * settings.scale);
         if checks > 0 {
             Timer::single_shot(WINDOW_RETRY * 4, move || with_ui(|ui| ui.check_overlay(checks - 1)));
         }
@@ -443,6 +496,161 @@ impl Ui {
                 win::resize_overlay(hwnd, &self.settings.borrow().overlay, height, factor);
             }
         }
+    }
+
+    // -------------------------------------------------------- taskbar rings
+
+    /// Creates, updates or removes the rings on the taskbar.
+    fn show_rings(&self) {
+        let settings = self.settings.borrow().taskbar.clone();
+        let hidden = self.hidden_providers();
+        let rings = match self.overview.borrow().as_ref() {
+            Some(overview) if settings.enabled => {
+                views::rings(overview, &hidden, &self.tokens_today.borrow(), Utc::now())
+            }
+            _ => Vec::new(),
+        };
+        if rings.is_empty() {
+            self.rings_check.stop();
+            taskbar::watch(false, request_place_rings);
+            self.hide_hint();
+            let window = self.rings.borrow_mut().take();
+            if let Some(window) = window {
+                let _ = window.hide();
+            }
+            return;
+        }
+        let created = self.rings.borrow().is_none();
+        if created {
+            CREATING_PANEL.set(true);
+            let window = self.create_rings();
+            CREATING_PANEL.set(false);
+            match window {
+                Ok(window) => *self.rings.borrow_mut() = Some(window),
+                Err(e) => return tracing::error!(error = %e, "taskbar rings not created"),
+            }
+        }
+        if let Some(window) = self.rings.borrow().as_ref() {
+            window.set_rings(views::model(rings));
+            if created {
+                if let Err(e) = window.show() {
+                    return tracing::error!(error = %e, "taskbar rings not shown");
+                }
+            }
+        }
+        if created {
+            taskbar::watch(true, request_place_rings);
+            self.rings_check.start(TimerMode::Repeated, RINGS_CHECK, || with_ui(|ui| ui.place_rings()));
+        }
+        self.place_rings();
+    }
+
+    fn create_rings(&self) -> Result<TaskbarWindow, PlatformError> {
+        let rings = TaskbarWindow::new()?;
+        // Out of sight until `place_rings` found the taskbar.
+        rings.window().set_position(slint::PhysicalPosition::new(-32_000, -32_000));
+        rings.set_dark(win::taskbar_is_dark());
+        rings.set_accent(win::taskbar_has_accent_color());
+        rings.on_length_changed(|| with_ui(|ui| ui.place_rings()));
+        rings.on_hovered(|id, on, center| with_ui(|ui| ui.on_ring_hovered(&id, on, center as f64)));
+        rings.global::<Actions>().on_open_provider(|id| with_ui(|ui| ui.open_provider(&id)));
+        Ok(rings)
+    }
+
+    /// Keeps the rings on the taskbar. Cheap when nothing changed.
+    fn place_rings(&self) {
+        // Windows may call this while the window is being replaced.
+        let Ok(rings) = self.rings.try_borrow() else { return };
+        let Some(rings) = rings.as_ref() else { return };
+        let Some(hwnd) = win::hwnd_of(rings.window()) else {
+            return Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.place_rings()));
+        };
+        let settings = self.settings.borrow().taskbar.clone();
+        let Some(bar) = taskbar::visible() else {
+            self.hide_hint();
+            return taskbar::hide(hwnd);
+        };
+        rings.set_vertical(bar.vertical);
+        rings.set_small(bar.small);
+        let (full, short) = (rings.get_full_length() as f64, rings.get_short_length() as f64);
+        let with_names = settings.show_names && !bar.vertical;
+        let Some((start, names)) = bar.find_room(with_names.then_some(full), short, settings.position) else {
+            self.hide_hint();
+            return taskbar::hide(hwnd);
+        };
+        rings.set_names(names);
+        bar.show(hwnd, start, if names { full } else { short });
+        set_scale(rings.window(), bar.factor);
+    }
+
+    fn on_ring_hovered(&self, id: &str, on: bool, center: f64) {
+        if on {
+            *self.hovered.borrow_mut() = Some((id.to_string(), center));
+            self.hint_delay.start(TimerMode::SingleShot, HINT_DELAY, || with_ui(|ui| ui.show_hint()));
+        } else if self.hovered.borrow().as_ref().is_some_and(|(hovered, _)| hovered == id) {
+            self.hide_hint();
+        }
+    }
+
+    fn hide_hint(&self) {
+        self.hint_delay.stop();
+        *self.hovered.borrow_mut() = None;
+        let hint = self.hint.borrow_mut().take();
+        if let Some(hint) = hint {
+            let _ = hint.hide();
+        }
+    }
+
+    /// Shows every limit of the provider under the pointer.
+    fn show_hint(&self) {
+        let Some((id, _)) = self.hovered.borrow().clone() else { return };
+        if self.hint.borrow().is_none() {
+            CREATING_PANEL.set(true);
+            let hint = HintWindow::new();
+            CREATING_PANEL.set(false);
+            match hint {
+                Ok(hint) => {
+                    hint.window().set_position(slint::PhysicalPosition::new(-32_000, -32_000));
+                    hint.set_dark(self.is_dark());
+                    *self.hint.borrow_mut() = Some(hint);
+                }
+                Err(e) => return tracing::error!(error = %e, "info box not created"),
+            }
+        }
+        let hint = self.hint.borrow();
+        let Some(hint) = hint.as_ref() else { return };
+        let overview = self.overview.borrow();
+        let Some(block) = overview.as_ref().and_then(|o| o.providers.iter().find(|p| p.provider_id == id)) else {
+            return;
+        };
+        hint.set_name(block.provider_name.as_str().into());
+        hint.set_lines(views::model(views::hint(block, self.tokens_today.borrow().get(&id).copied(), Utc::now())));
+        if let Err(e) = hint.show() {
+            return tracing::error!(error = %e, "info box not shown");
+        }
+        self.place_hint(hint);
+    }
+
+    fn place_hint(&self, hint: &HintWindow) {
+        let Some(hwnd) = win::hwnd_of(hint.window()) else {
+            return Timer::single_shot(WINDOW_RETRY, || {
+                with_ui(|ui| {
+                    if let Some(hint) = ui.hint.borrow().as_ref() {
+                        ui.place_hint(hint);
+                    }
+                })
+            });
+        };
+        let rings = self.rings.borrow().as_ref().and_then(|r| win::hwnd_of(r.window()));
+        let hovered = self.hovered.borrow().clone();
+        let (Some(rings), Some((_, center)), Some(bar)) = (rings, hovered, taskbar::visible()) else { return };
+        win::style_panel(hwnd);
+        win::round_corners(hwnd);
+        let size = (hint.get_wanted_width() as f64, hint.get_wanted_height() as f64);
+        bar.show_hint(hwnd, rings, center, size);
+        set_scale(hint.window(), bar.factor);
+        // What was drawn before the window had its size and place may be lost.
+        hint.window().request_redraw();
     }
 
     // ------------------------------------------------------------ dashboard
@@ -864,7 +1072,11 @@ impl Ui {
             // Content changed: the overlay keeps its place and fits itself.
             "compact" | "resets" | "bars" => self.show_overlay(false),
             "overlay" | "topmost" | "anchor" | "monitor" | "opacity" | "scale" => self.show_overlay(true),
-            _ if id.starts_with("show:") => self.show_overlay(false),
+            "rings" | "ring-names" | "ring-position" => self.show_rings(),
+            _ if id.starts_with("show:") || id.starts_with("provider:") => {
+                self.show_overlay(false);
+                self.show_rings();
+            }
             _ => {}
         }
         // Switches show the stored value, so they need the new one. Number and
@@ -1098,6 +1310,8 @@ fn stored_switch(s: &AppSettings, id: &str) -> bool {
         "topmost" => s.overlay.always_on_top,
         "resets" => s.overlay.show_reset_times,
         "bars" => s.overlay.show_progress_bars,
+        "rings" => s.taskbar.enabled,
+        "ring-names" => s.taskbar.show_names,
         "notify" => s.notifications.enabled,
         _ => match id.split_once(':') {
             Some(("show", provider)) => !s.overlay.hidden_providers.iter().any(|p| p == provider),
