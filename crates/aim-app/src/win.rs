@@ -79,22 +79,29 @@ fn has_text(key: &str, name: &str) -> bool {
     }
 }
 
+fn read_number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+    let mut value = 0u32;
+    let mut size = 4u32;
+    let data = Some((&raw mut value).cast());
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, None, data, Some(&mut size)) }.ok().ok()?;
+    Some(value)
+}
+
+const THEME_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+
 /// True when Windows apps use the dark theme.
 pub fn system_is_dark() -> bool {
-    let mut light = 1u32;
-    let mut size = 4u32;
-    let _ = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut light).cast()),
-            Some(&mut size),
-        )
-    };
-    light == 0
+    read_number(THEME_KEY, w!("AppsUseLightTheme")) == Some(0)
+}
+
+/// The taskbar has its own theme setting. Without one it is dark.
+pub fn taskbar_is_dark() -> bool {
+    read_number(THEME_KEY, w!("SystemUsesLightTheme")).unwrap_or(0) == 0
+}
+
+/// True when the taskbar is painted in the accent color of Windows.
+pub fn taskbar_has_accent_color() -> bool {
+    read_number(THEME_KEY, w!("ColorPrevalence")) == Some(1)
 }
 
 // ---------------------------------------------------------------------------
@@ -238,17 +245,31 @@ pub fn bring_to_front(hwnd: HWND) {
     let _ = unsafe { SetForegroundWindow(hwnd) };
 }
 
-/// Makes the overlay a tool window: no taskbar button, never takes keyboard
-/// focus, rounded corners, and the chosen opacity.
-pub fn style_overlay(hwnd: HWND, opacity: f64) {
+/// Makes a tool window: no taskbar button, and it never takes keyboard focus.
+pub fn style_panel(hwnd: HWND) {
     unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !(WS_EX_APPWINDOW.0 as isize);
-        let wanted = style | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED).0 as isize;
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let wanted = style & !(WS_EX_APPWINDOW.0 as isize) | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
+        if style != wanted {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+        }
+    }
+}
+
+/// Rounded corners, as far as this version of Windows has them.
+pub fn round_corners(hwnd: HWND) {
+    let round = DWMWCP_ROUND;
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4) };
+}
+
+/// A tool window with rounded corners and the chosen opacity.
+pub fn style_overlay(hwnd: HWND, opacity: f64) {
+    style_panel(hwnd);
+    round_corners(hwnd);
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
         let alpha = (opacity.clamp(0.2, 1.0) * 255.0).round() as u8;
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
-        let round = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
     }
 }
 
@@ -266,6 +287,20 @@ pub fn center(hwnd: HWND) {
         let (w, h) = ((rect.right - rect.left).min(work.right - work.left), (rect.bottom - rect.top).min(work.bottom - work.top));
         let (x, y) = (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2);
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
+/// The area of the monitor a window is on, and its scaling.
+pub fn monitor_of(hwnd: HWND) -> Option<(RECT, f64)> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let (mut dpi, mut dpi_y) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        Some((info.rcMonitor, dpi as f64 / 96.0))
     }
 }
 
