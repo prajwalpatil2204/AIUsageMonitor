@@ -16,7 +16,7 @@ jobs:
       # The app starts without the Visual C++ runtime being installed.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -51,13 +51,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
       - name: Upload exe
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ai-usage-monitor-exe
           path: target/release/ai-usage-monitor.exe
 
       - name: Upload installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ai-usage-monitor-installer
           path: release/AIUsageMonitor_*_x64-setup.exe
