@@ -67,7 +67,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p aim-cli
+      - run: cargo build --release --locked -p aim-core --example collect_only
       - uses: actions/upload-artifact@v7
         with:
           name: aim-cli
-          path: target/release/aim-cli.exe
+          path: |
+            target/release/aim-cli.exe
+            target/release/examples/collect_only.exe

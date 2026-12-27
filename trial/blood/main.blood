@@ -70,8 +70,13 @@ fn counts(t: Tokens) -> str {
     "${t.input}\t${t.output}\t${t.cache_read}\t${t.cache_write}\t${t.reasoning}"
 }
 
-fn show_limits(limits: Vec<Limit>, mut out: str) {
+/// Both times are UTC text, so they compare as text.
+fn show_limits(limits: Vec<Limit>, now: str, mut out: str) {
     for l in limits {
+        if !l.resets_at.is_empty() && !(l.resets_at.cmp(now) is .Greater) {
+            out.push("limit\t${l.provider}\t${l.name}\treset\t${l.resets_at}\t${l.observed_at}\n")
+            continue
+        }
         out.push("limit\t${l.provider}\t${l.name}\t${l.used_percent}\t${l.resets_at}\t${l.observed_at}\n")
     }
 }
@@ -113,8 +118,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         for r in by_model(store.records) {
             out.push("model\t${r.tool}\t${r.provider}\t${r.model}\t${r.requests}\t${counts(r.tokens)}\n")
         }
-        show_limits(opencode.claude, mut out)
-        show_limits(codex.limits, mut out)
+        show_limits(opencode.claude, now, mut out)
+        show_limits(codex.limits, now, mut out)
         if opencode.free_until(now_ms) is .Some(ms) { out.push("limit\topencode\tFree models\t100\t${utc_text_of_ms(ms)}\t\n") }
     }
     std.sys.Stdio.eprintln("claude ${(after_claude - started) / 1000} us, codex ${(after_codex - after_claude) / 1000} us, opencode ${(done - after_codex) / 1000} us, ${store.records.len()} records, $failed unreadable")

@@ -91,7 +91,7 @@ pub fn codex_line(line: [u8], now: str, mut file: CodexFile, mut newest: CodexLi
     if used.is_empty() { return }
     store.add(Record {
         key: "codex:${file.session}:$at:${used.total()}"
-        tool: "codex"
+        tool: "codex-cli"
         provider: "openai"
         model: file.model.clone()
         session: file.session.clone()
@@ -108,7 +108,9 @@ fn codex_limits(sent: std.json.Cursor, at: str) -> Vec<Limit> {
         let .Some(used) = num_at(w, "used_percent") else { continue }
         let label = match int_at(w, "window_minutes") {
             .Some(300) => "5-hour limit"
+            .Some(1440) => "Daily limit"
             .Some(10080) => "Weekly limit"
+            .Some(43200) => "Monthly limit"
             .Some(m) => "$m-minute limit"
             .None => name.clone()
         }
