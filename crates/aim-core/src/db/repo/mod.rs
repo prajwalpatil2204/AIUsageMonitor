@@ -1,7 +1,7 @@
 //! Write-side repository: everything that persists collected data.
 //!
 //! Rules enforced here:
-//! * `INSERT ... ON CONFLICT DO NOTHING` on stable dedupe keys ⇒ re-reading a
+//! * `INSERT ... ON CONFLICT DO NOTHING` on stable dedupe keys â‡’ re-reading a
 //!   source file never creates duplicate usage records.
 //! * Model identifiers are stored exactly as reported, keyed by
 //!   `provider_id|model_id`; new models are registered automatically the first
@@ -14,7 +14,7 @@ pub mod queries;
 use crate::db::Database;
 use crate::error::Result;
 use crate::types::*;
-use crate::util_time::now_utc;
+use crate::util_time::{now_utc, parse_ts};
 use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 
@@ -181,7 +181,7 @@ pub fn insert_usage_record_counted(db: &Database, rec: &UsageRecord) -> Result<b
 
 /// Shared upsert. Returns `true` when the record was newly inserted.
 ///
-/// The daily rollup is only bumped for genuinely new rows — `INSERT … ON
+/// The daily rollup is only bumped for genuinely new rows â€” `INSERT â€¦ ON
 /// CONFLICT DO UPDATE` reports `changes() == 1` even when it merely updated,
 /// which would otherwise count the same request twice. When an update enriches
 /// an existing row (MAX/COALESCE semantics), only the token/cost *deltas* are
@@ -559,23 +559,27 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
 }
 
 /// Reset detection rules (kept pure for unit testing):
-/// * the reset timestamp moved forward, or
+/// * the previous reset time has passed and the provider now names a later one, or
 /// * usage dropped by a meaningful margin (a rolled-over window restarts near 0).
+///
+/// A reset time that merely shifts while the window is still running (providers
+/// report it with a few seconds of jitter) is not a reset.
 pub fn detect_reset(
     window_id: &str,
     q: &QuotaRecord,
     previous: &Option<(Option<String>, Option<f64>)>,
 ) -> Option<ResetEvent> {
     let (prev_resets_at, prev_used) = previous.as_ref()?;
-    let resets_moved = match (prev_resets_at, &q.resets_at) {
-        (Some(a), Some(b)) => a != b && !a.is_empty() && !b.is_empty(),
+    let read_at = parse_ts(q.observed_at.as_deref().unwrap_or(&q.collected_at));
+    let rolled_over = match (prev_resets_at.as_deref().and_then(parse_ts), q.resets_at.as_deref().and_then(parse_ts), read_at) {
+        (Some(before), Some(after), Some(read_at)) => after > before && read_at >= before,
         _ => false,
     };
     let usage_dropped = match (prev_used, q.used_percent) {
         (Some(before), Some(after)) => *before >= 1.0 && after + 1.0 < *before,
         _ => false,
     };
-    if !resets_moved && !usage_dropped {
+    if !rolled_over && !usage_dropped {
         return None;
     }
     Some(ResetEvent {
@@ -888,9 +892,15 @@ mod tests {
         // same window, slightly higher usage -> no reset
         let prev = Some((Some("2026-12-25T15:00:00Z".to_string()), Some(2.0)));
         assert!(detect_reset("w", &q, &prev).is_none());
-        // reset timestamp moved -> reset
-        q.resets_at = Some("2026-12-25T20:00:00Z".into());
+        // the reported reset time shifts while the window is running -> no reset
+        q.resets_at = Some("2026-12-25T14:59:35Z".into());
         let prev = Some((Some("2026-12-25T15:00:00Z".to_string()), Some(2.0)));
+        assert!(detect_reset("w", &q, &prev).is_none());
+        q.resets_at = Some("2026-12-25T15:00:20Z".into());
+        assert!(detect_reset("w", &q, &prev).is_none());
+        // the old reset time has passed and a later one is reported -> reset
+        q.resets_at = Some("2026-12-25T20:00:00Z".into());
+        q.observed_at = Some("2026-12-25T15:10:00Z".into());
         assert!(detect_reset("w", &q, &prev).is_some());
     }
 
