@@ -9,10 +9,10 @@ AI Usage Monitor is local-first. Concretely:
 
 **Writes (your machine only)**
 
-- `%APPDATA%/ai-usage-monitor/data.db` — all collected usage and settings.
-- `%APPDATA%/ai-usage-monitor/secrets.dpapi` — API keys, encrypted with DPAPI in
+- `%LOCALAPPDATA%\AIUsageMonitor\ai-usage-monitor.db` — all collected usage and settings.
+- `%LOCALAPPDATA%\AIUsageMonitor\secrets.dpapi` — API keys, encrypted with DPAPI in
   the user's scope. The database itself only stores a non-secret reference key.
-- `%APPDATA%/ai-usage-monitor/logs/` — rolling, redacted log files.
+- `%LOCALAPPDATA%\AIUsageMonitor\logs\` — rolling, redacted log files.
 
 **Network**
 

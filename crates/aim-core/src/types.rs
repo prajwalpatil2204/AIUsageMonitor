@@ -1,6 +1,6 @@
 //! Domain types shared by collectors, the quota engine, the usage engine and
-//! the UI. Everything here is serialisable with `serde` so the Tauri commands
-//! can hand these structures to the React frontend unchanged.
+//! the UI. Everything here is serialisable with `serde` for
+//! the export and the CLI.
 //!
 //! A core product rule is encoded in these types: **we never conflate
 //! provider-reported quota with locally estimated consumption**. Every quota
@@ -185,10 +185,6 @@ impl QuotaSource {
             _ => QuotaSource::Unavailable,
         }
     }
-
-    pub fn is_authoritative(&self) -> bool {
-        matches!(self, QuotaSource::ProviderReported)
-    }
 }
 
 /// Whether a quota record currently carries usable data.
@@ -321,6 +317,11 @@ pub struct UsageRecord {
     pub dedupe_key: String,
     /// Application that produced the record (`opencode`, `claude-code`, ...).
     pub tool_id: ToolId,
+    /// Application the request was made from when that is not `tool_id` itself:
+    /// OpenCode drives Claude through Claude Code, which writes the record. The
+    /// record is stored once and listed under both applications.
+    #[serde(default)]
+    pub via_tool_id: Option<ToolId>,
     /// Provider that actually served the request (`anthropic`, `openrouter`,
     /// `openai`, `deepseek`, ...). For multi-provider tools this is *not* the
     /// tool id.
@@ -356,30 +357,6 @@ pub struct UsageSession {
     /// Distinct model ids seen in this session, most recent last. Model changes
     /// inside one session are preserved, not collapsed.
     pub models: Vec<String>,
-}
-
-/// Health of one integration, shown on the Providers page.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderStatus {
-    pub provider_id: ProviderId,
-    pub display_name: String,
-    pub tool_id: ToolId,
-    pub enabled: bool,
-    /// Whether local data / credentials were found.
-    pub detected: bool,
-    pub collecting: bool,
-    pub last_success_at: Option<String>,
-    pub last_attempt_at: Option<String>,
-    pub last_error: Option<String>,
-    /// Data locations that were inspected (for diagnostics, no secrets).
-    pub sources: Vec<String>,
-    pub plan: Option<String>,
-    pub account_label: Option<String>,
-    pub capabilities: ProviderCapabilities,
-    pub records_collected: i64,
-    pub status: IntegrationState,
-    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

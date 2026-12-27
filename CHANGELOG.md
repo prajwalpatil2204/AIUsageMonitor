@@ -2,6 +2,131 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.1.2] — 2026-12-27
+
+### Fixed
+
+- A provider that was not used lately says "No usage in the last 30 days"
+  instead of claiming that nothing was ever recorded.
+- The OpenCode details no longer show a wrong number of providers as the account.
+- Providers that are switched off no longer say "Last checked just now".
+
+## [1.1.1] — 2026-12-27
+
+### Fixed
+
+- An old Codex session that is archived no longer replaces the newest limit or
+  announces a reset that did not happen.
+- OpenAI API and Cursor usage is counted once. Rows that were stored repeatedly
+  are removed. The OpenAI API page shows its usage instead of 0.
+- A setting that is missing after an update no longer resets all the others.
+- "Restore a backup" refuses files that are not a backup of this app, and
+  backups made by a newer version.
+- A file that a reader cannot handle shows up as an error of that provider and
+  no longer stops the others.
+- Pages stay usable while the app waits for a web service.
+- A custom OpenCode folder is also used for Claude's limits, and custom folders
+  are watched for changes.
+- Corrected built-in prices reach existing installations.
+- "Sessions, 24 hours" no longer counts sessions without requests.
+- A price needs a model name.
+- Uninstalling also removes "Start with Windows".
+
+### Changed
+
+- "Recent collections" lists only runs that found something new or failed, so
+  the database stops growing with empty rows.
+- Large Claude Code files are no longer read a second time to count their lines.
+- Removed unused code, settings and the daily totals table.
+
+## [1.1.0] — 2026-12-27
+
+### Changed
+
+- The app no longer uses Microsoft Edge WebView2. All windows are now native,
+  which cuts memory use from about 213 MB to about 10 MB in the tray and 15 MB
+  with the dashboard open. The installer removes the old WebView2 files.
+- Settings are saved as you change them; there is no Save button any more.
+- Closing the dashboard to the tray frees its memory.
+- "Restore a backup" opens a file dialog, and saves the current data first.
+- Sessions that only repeat the requests of an earlier Claude Code session are no
+  longer listed with 0 requests.
+- All times are shown in local time.
+
+### Fixed
+
+- "Limit reset" is only announced when a limit really started again, not when a
+  provider corrects its reset time.
+
+## [1.0.9] — 2026-12-27
+
+### Fixed
+
+- The OpenCode page includes the Claude requests made through OpenCode. They
+  are also listed under Claude Code and count once in the app's totals.
+- "Usage remaining" is at the top of the OpenCode page.
+- Locally measured consumption says "no price" instead of $0.00 for models
+  without a known price.
+- The short overlay shows how much is left and when it resets, and grows to fit
+  every limit instead of cutting off after the first one.
+- A jump past several alert thresholds sends one alert instead of one for each,
+  and alerts give the reset time in local time.
+
+### Added
+
+- Claude's 5-hour and weekly limits are read from the figures Claude returns
+  with each reply in OpenCode. The status-line bridge is no longer needed for
+  this.
+- When OpenCode's free usage runs out, the app shows this with the reset time.
+  OpenCode does not report how much free usage is left before that point.
+
+## [1.0.8] — 2026-12-27
+
+### Fixed
+
+- Filtering by OpenAI Codex, and its details page, no longer show zero usage.
+- Models such as GPT-5.5 and GPT-5.3 Codex have their own names and prices
+  instead of all being shown and costed as "GPT-5".
+- Prices added for current Claude and GPT models. Models without a known price
+  say "no price" instead of $0.00.
+- Charts use local time, include days without usage and have readable labels.
+- Alert rules, history retention and the cost estimate setting now take effect.
+- Opening a session shows its details next to the list instead of far below it,
+  and tables are no longer cut off.
+- The Claude provider no longer changes its name every few seconds.
+- A quota window that has reset is shown as waiting for a new reading, not as
+  100% remaining.
+- The overlay shows providers with real numbers first, and the Show/Hide overlay
+  button follows the real state.
+- Provider switches no longer jump back, and saving settings no longer undoes
+  overlay changes.
+- "Start with Windows" starts in the tray, as described.
+- File changes only refresh the tool that changed, and unchanged quota readings
+  are no longer stored again on every pass.
+
+### Added
+
+- Prices can be added and removed in Settings → Pricing; existing usage is
+  recalculated.
+
+## [1.0.7] — 2026-12-27
+
+### Fixed
+
+- OpenCode usage is tracked again: messages from current OpenCode versions
+  were ignored. Token counts are corrected, and requests OpenCode makes through
+  Claude Code are counted once, under Claude Code.
+- Codex sessions stored as compressed files (`.jsonl.zst`) are now read,
+  including the plan and usage limits Codex records.
+- Integrations show as active when used in the last 24 hours, along with the
+  total number of tracked requests.
+- The Claude Code status-line bridge snippet now writes the file the app
+  actually reads.
+- The overlay's title bar no longer gets cut off in compact mode, and saved
+  overlay settings switch once to compact.
+- The Show/Hide overlay button now matches the real state, and Diagnostics
+  shows the correct version.
+
 ## [1.0.0] — 2026-12-25
 
 ### Added

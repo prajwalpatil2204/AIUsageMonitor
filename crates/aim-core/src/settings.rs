@@ -15,7 +15,7 @@ pub const DEFAULT_REFRESH_SECS: u64 = 120;
 pub const DEFAULT_STALE_AFTER_SECS: i64 = 30 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct OverlaySettings {
     pub enabled: bool,
     pub compact: bool,
@@ -66,7 +66,7 @@ impl Default for OverlaySettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct NotificationSettings {
     pub enabled: bool,
     pub thresholds: Vec<f64>,
@@ -94,7 +94,7 @@ impl Default for NotificationSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct RetentionSettings {
     /// Days of raw usage records to keep; 0 = keep forever. Historical usage is
     /// only ever deleted when the user explicitly configures retention.
@@ -112,7 +112,7 @@ impl Default for RetentionSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub refresh_interval_secs: u64,
     pub stale_after_secs: i64,
@@ -122,15 +122,11 @@ pub struct AppSettings {
     pub theme: Theme,
     /// Show API-equivalent cost estimates next to token usage.
     pub show_cost_estimates: bool,
-    pub currency: String,
     pub overlay: OverlaySettings,
     pub notifications: NotificationSettings,
     pub retention: RetentionSettings,
     /// Provider ids that are disabled by the user.
     pub disabled_providers: Vec<String>,
-    /// Keep a local usage history even when a provider is disconnected.
-    pub keep_history_on_disconnect: bool,
-    pub log_level: String,
     /// Path overrides configured by the user (empty = auto-detect).
     pub claude_dir_override: Option<String>,
     pub codex_dir_override: Option<String>,
@@ -147,13 +143,10 @@ impl Default for AppSettings {
             close_to_tray: true,
             theme: Theme::System,
             show_cost_estimates: true,
-            currency: "USD".to_string(),
             overlay: OverlaySettings::default(),
             notifications: NotificationSettings::default(),
             retention: RetentionSettings::default(),
             disabled_providers: Vec::new(),
-            keep_history_on_disconnect: true,
-            log_level: "info".to_string(),
             claude_dir_override: None,
             codex_dir_override: None,
             opencode_dir_override: None,
@@ -164,8 +157,8 @@ impl Default for AppSettings {
 const SETTINGS_KEY: &str = "app.settings.v1";
 
 impl AppSettings {
-    /// Loads settings, falling back to defaults for anything missing or
-    /// malformed. A corrupt settings row can never prevent startup.
+    /// Loads the settings. A missing value gets its default and keeps the others;
+    /// a row that cannot be read at all never prevents startup.
     pub fn load(db: &Database) -> AppSettings {
         match db.get_setting(SETTINGS_KEY) {
             Ok(Some(raw)) => serde_json::from_str::<AppSettings>(&raw)
@@ -204,12 +197,6 @@ impl AppSettings {
             self.notifications.thresholds = vec![50.0, 75.0, 90.0, 95.0];
         }
         self.notifications.cooldown_minutes = self.notifications.cooldown_minutes.clamp(1, 24 * 60);
-        if self.currency.trim().is_empty() {
-            self.currency = "USD".to_string();
-        }
-        if !matches!(self.log_level.as_str(), "error" | "warn" | "info" | "debug" | "trace") {
-            self.log_level = "info".to_string();
-        }
     }
 
     pub fn provider_enabled(&self, provider_id: &str) -> bool {
@@ -227,7 +214,6 @@ mod tests {
         let s = AppSettings::default();
         assert!(s.refresh_interval_secs >= MIN_REFRESH_SECS);
         assert_eq!(s.notifications.thresholds, vec![50.0, 75.0, 90.0, 95.0]);
-        assert!(s.keep_history_on_disconnect);
     }
 
     #[test]
@@ -237,13 +223,11 @@ mod tests {
         s.overlay.opacity = 5.0;
         s.overlay.scale = 100.0;
         s.notifications.thresholds = vec![-1.0, 200.0];
-        s.log_level = "verbose".into();
         s.sanitize();
         assert_eq!(s.refresh_interval_secs, MIN_REFRESH_SECS);
         assert_eq!(s.overlay.opacity, 1.0);
         assert_eq!(s.overlay.scale, 3.0);
         assert_eq!(s.notifications.thresholds, vec![50.0, 75.0, 90.0, 95.0]);
-        assert_eq!(s.log_level, "info");
     }
 
     #[test]
@@ -274,5 +258,22 @@ mod tests {
         s.disabled_providers = vec!["cursor".into()];
         assert!(!s.provider_enabled("cursor"));
         assert!(s.provider_enabled("anthropic"));
+    }
+
+    #[test]
+    fn a_missing_value_does_not_reset_the_others() {
+        let db = Database::open_in_memory().unwrap();
+        // "currency" was written by earlier versions and is ignored now.
+        db.set_setting(
+            SETTINGS_KEY,
+            r#"{"refreshIntervalSecs":600,"disabledProviders":["cursor"],"currency":"USD","overlay":{"compact":false},"retention":{"usageDays":30}}"#,
+        )
+        .unwrap();
+        let s = AppSettings::load(&db);
+        assert_eq!(s.refresh_interval_secs, 600);
+        assert_eq!(s.disabled_providers, ["cursor"]);
+        assert!(!s.overlay.compact && s.overlay.enabled);
+        assert_eq!((s.retention.usage_days, s.retention.history_days), (30, 90));
+        assert_eq!(s.notifications.cooldown_minutes, 30);
     }
 }

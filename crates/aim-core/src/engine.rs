@@ -11,16 +11,22 @@ use crate::error::Result;
 use crate::notifications::{self, PendingNotification};
 use crate::paths::PathEnv;
 use crate::providers::common::http::HttpClient;
-use crate::providers::{registry, CollectContext, ProviderConfig};
+use crate::providers::{registry, CollectContext, ProviderAdapter, ProviderConfig};
 use crate::quota::{build_overview, QuotaOverview};
 use crate::security::SecretStore;
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, NotificationSettings};
 use crate::types::*;
 use crate::usage;
 use crate::util_time::now_utc;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::time::Instant;
+
+/// Trigger name of collections started by the file watcher.
+pub const TRIGGER_FILE_CHANGE: &str = "file-change";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +38,6 @@ pub struct ProviderRunOutcome {
     pub usage_added: usize,
     pub quotas_added: usize,
     pub sessions_added: usize,
-    pub models_added: usize,
     pub message: Option<String>,
     pub error: Option<String>,
     pub duration_ms: i64,
@@ -49,6 +54,46 @@ pub struct CollectSummary {
     pub notifications: Vec<PendingNotification>,
     pub total_usage_added: usize,
     pub total_quotas_added: usize,
+}
+
+thread_local! {
+    static READER_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True while this thread runs a reader. Its crash is caught and reported as
+/// that provider's error, so a panic hook must not treat it as fatal.
+pub fn reader_running() -> bool {
+    READER_RUNNING.get()
+}
+
+/// Runs one reader. A crash inside it becomes that provider's error and never
+/// stops the other providers or the app.
+fn read_provider(adapter: &dyn ProviderAdapter, ctx: &CollectContext<'_>) -> CollectionResult {
+    READER_RUNNING.set(true);
+    let result = catch_unwind(AssertUnwindSafe(|| adapter.collect(ctx)));
+    READER_RUNNING.set(false);
+    result.unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("no details");
+        tracing::error!(provider = adapter.id(), reason, "reader crashed");
+        CollectionResult {
+            tool_id: adapter.tool_id().to_string(),
+            detected: true,
+            error: Some(format!("The data could not be read: {reason}")),
+            ..Default::default()
+        }
+    })
+}
+
+/// A folder whose changes start a collection of one provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedFolder {
+    pub path: PathBuf,
+    pub provider_id: &'static str,
+    pub recursive: bool,
 }
 
 pub struct Engine<'a> {
@@ -103,8 +148,39 @@ impl<'a> Engine<'a> {
             )?;
         }
         repo::ensure_default_alerts(self.db, &self.settings.notifications.thresholds)?;
-        crate::pricing::seed_builtin_prices(self.db)?;
+        // New built-in prices also apply to usage recorded before they existed.
+        if crate::pricing::seed_builtin_prices(self.db)? > 0 {
+            crate::pricing::reprice_usage(self.db)?;
+        }
         Ok(())
+    }
+
+    /// Notification settings with the rules from the Alerts page applied. The
+    /// rules decide which events fire; the master switch and cooldown stay in
+    /// Settings.
+    fn effective_notifications(&self) -> NotificationSettings {
+        let mut effective = self.settings.notifications.clone();
+        let rows = match repo::queries::list_alert_configs(self.db) {
+            Ok(rows) if !rows.is_empty() => rows,
+            _ => return effective,
+        };
+        let enabled = |kind: AlertKind, fallback: bool| {
+            rows.iter().find(|r| r.kind == kind.as_str()).map(|r| r.enabled).unwrap_or(fallback)
+        };
+        effective.notify_on_reset = enabled(AlertKind::QuotaReset, effective.notify_on_reset);
+        effective.notify_on_disconnect = enabled(AlertKind::ProviderDisconnected, effective.notify_on_disconnect);
+        effective.notify_on_collection_failure =
+            enabled(AlertKind::CollectionFailure, effective.notify_on_collection_failure);
+        effective.notify_on_stale_data = enabled(AlertKind::StaleData, effective.notify_on_stale_data);
+        let mut thresholds: Vec<f64> = rows
+            .iter()
+            .filter(|r| r.enabled && r.kind == AlertKind::Threshold.as_str())
+            .filter_map(|r| r.threshold)
+            .collect();
+        thresholds.sort_by(f64::total_cmp);
+        thresholds.dedup();
+        effective.thresholds = thresholds;
+        effective
     }
 
     fn config_for(&self, provider_id: &str) -> ProviderConfig {
@@ -122,6 +198,10 @@ impl<'a> Engine<'a> {
                 if let Some(dir) = &self.settings.claude_dir_override {
                     config.values.insert("claudeDir".into(), dir.clone());
                 }
+                // Claude's limits are read from OpenCode's database.
+                if let Some(dir) = self.config_for(ProviderId::OPENCODE).get("opencodeDir") {
+                    config.values.insert("opencodeDir".into(), dir.to_string());
+                }
             }
             ProviderId::OPENAI_CODEX => {
                 if let Some(dir) = &self.settings.codex_dir_override {
@@ -136,6 +216,26 @@ impl<'a> Engine<'a> {
             _ => {}
         }
         config
+    }
+
+    /// The folders the tools write to, including the ones the user configured.
+    pub fn watched_folders(&self) -> Vec<WatchedFolder> {
+        let configured = |id: &str, key: &str| {
+            self.config_for(id).get(key).map(|raw| crate::paths::expand_tilde(&self.env, raw))
+        };
+        let claude = configured(ProviderId::CLAUDE, "claudeDir").unwrap_or_else(|| self.env.claude_dir());
+        let codex = configured(ProviderId::OPENAI_CODEX, "codexDir").unwrap_or_else(|| self.env.codex_dir());
+        let opencode = configured(ProviderId::OPENCODE, "opencodeDir")
+            .map(|dir| vec![dir])
+            .unwrap_or_else(|| self.env.opencode_dirs());
+        let folder = |path, provider_id, recursive| WatchedFolder { path, provider_id, recursive };
+        let mut out = vec![
+            folder(claude.join("projects"), ProviderId::CLAUDE, true),
+            folder(codex.join("sessions"), ProviderId::OPENAI_CODEX, true),
+            folder(codex.join("archived_sessions"), ProviderId::OPENAI_CODEX, true),
+        ];
+        out.extend(opencode.into_iter().map(|dir| folder(dir, ProviderId::OPENCODE, false)));
+        out
     }
 
     /// Runs every enabled collector once.
@@ -162,7 +262,7 @@ impl<'a> Engine<'a> {
                         plan: None,
                         account_label: None,
                         sources: &sources,
-                        message: Some("Disabled in Settings → Providers"),
+                        message: Some("Disabled on the Providers page"),
                         error: None,
                         success: false,
                     },
@@ -192,12 +292,13 @@ impl<'a> Engine<'a> {
             .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
             .collect();
         let name_of = |id: &str| crate::models::provider_display_name(id);
-        all_pending.extend(notifications::threshold_notifications(&evaluated, &self.settings.notifications, &name_of));
-        all_pending.extend(notifications::reset_notifications(&resets, &self.settings.notifications, &name_of));
-        all_pending.extend(notifications::stale_notification(&evaluated, &self.settings.notifications, &name_of));
+        let rules = self.effective_notifications();
+        all_pending.extend(notifications::threshold_notifications(&evaluated, &rules, &name_of));
+        all_pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
+        all_pending.extend(notifications::stale_notification(&evaluated, &rules, &name_of));
         for outcome in &outcomes {
             if let Some(err) = &outcome.error {
-                if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &self.settings.notifications, &name_of) {
+                if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &rules, &name_of) {
                     all_pending.push(n);
                 }
             }
@@ -219,11 +320,15 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Runs a single collector by provider id.
+    /// Runs a single collector by provider id. File changes never run a disabled
+    /// provider; an explicit request from the user still does.
     pub fn collect_provider(&self, provider_id: &str, trigger: &str) -> Result<Option<(ProviderRunOutcome, Vec<PendingNotification>)>> {
         let Some(adapter) = crate::providers::find_adapter(provider_id) else {
             return Ok(None);
         };
+        if trigger == TRIGGER_FILE_CHANGE && !self.settings.provider_enabled(provider_id) {
+            return Ok(None);
+        }
         let now = chrono::Utc::now();
         let cursors = repo::load_cursors(self.db)?;
         let config = self.config_for(provider_id);
@@ -245,10 +350,11 @@ impl<'a> Engine<'a> {
             .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
             .collect();
         let name_of = |id: &str| crate::models::provider_display_name(id);
-        pending.extend(notifications::threshold_notifications(&evaluated, &self.settings.notifications, &name_of));
-        pending.extend(notifications::reset_notifications(&resets, &self.settings.notifications, &name_of));
+        let rules = self.effective_notifications();
+        pending.extend(notifications::threshold_notifications(&evaluated, &rules, &name_of));
+        pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
         if let Some(err) = &outcome.error {
-            if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &self.settings.notifications, &name_of) {
+            if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &rules, &name_of) {
                 pending.push(n);
             }
         }
@@ -258,7 +364,7 @@ impl<'a> Engine<'a> {
 
     fn run_one(
         &self,
-        adapter: &dyn crate::providers::ProviderAdapter,
+        adapter: &dyn ProviderAdapter,
         ctx: &CollectContext<'_>,
         trigger: &str,
     ) -> Result<(ProviderRunOutcome, Vec<ResetEvent>, Vec<PendingNotification>)> {
@@ -269,17 +375,15 @@ impl<'a> Engine<'a> {
             .find(|r| r.provider_id == provider_id);
         let was_active = previous.as_ref().map(|p| p.state == "active").unwrap_or(false);
 
-        let sync_id = repo::start_sync(self.db, &provider_id, trigger)?;
+        let started_at = now_utc();
         let started = Instant::now();
         let mut pending: Vec<PendingNotification> = Vec::new();
         let mut resets: Vec<ResetEvent> = Vec::new();
 
-        // A collector must never be able to take the application down.
-        let mut result = adapter.collect(ctx);
+        let mut result = read_provider(adapter, ctx);
         result.provider_id = provider_id.clone();
-        if result.display_name.is_empty() {
-            result.display_name = display_name.clone();
-        }
+        // One stable name per integration, whatever the collector filled in.
+        result.display_name = display_name.clone();
 
         let mut persist = PersistOutcome::default();
         if result.error.is_none() || !result.usage.is_empty() || !result.quotas.is_empty() {
@@ -290,7 +394,7 @@ impl<'a> Engine<'a> {
             repo::save_cursor(self.db, cursor)?;
         }
 
-        let state = result.state.unwrap_or(if result.error.is_some() {
+        let mut state = result.state.unwrap_or(if result.error.is_some() {
             IntegrationState::Error
         } else if !result.detected {
             IntegrationState::NotDetected
@@ -299,6 +403,36 @@ impl<'a> Engine<'a> {
         } else {
             IntegrationState::Active
         });
+
+        // Collectors report Idle whenever a pass finds no NEW records. For
+        // local-history integrations that already tracked requests, keep the
+        // integration Active and show the all-time total in the message.
+        if result.detected && result.error.is_none() && adapter.capabilities().local_usage_records {
+            let tool_id = adapter.tool_id();
+            let total: i64 = self
+                .db
+                .connection()
+                .query_row("SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1 OR via_tool_id = ?1", [tool_id], |r| r.get(0))
+                .unwrap_or(0);
+            let since = (chrono::Utc::now() - chrono::Duration::hours(24))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let recent: i64 = self
+                .db
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM usage_records WHERE (tool_id = ?1 OR via_tool_id = ?1) AND ts >= ?2",
+                    rusqlite::params![tool_id, since],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if state == IntegrationState::Idle && recent > 0 {
+                state = IntegrationState::Active;
+            }
+            if total > 0 {
+                let base = result.message.take().unwrap_or_default();
+                result.message = Some(format!("{base} · {total} request(s) tracked in total"));
+            }
+        }
 
         repo::update_integration_state(
             self.db,
@@ -328,20 +462,28 @@ impl<'a> Engine<'a> {
         // Provider disconnected (was working, now no longer detected).
         let available = matches!(state, IntegrationState::Active | IntegrationState::Idle);
         let name_of = |id: &str| crate::models::provider_display_name(id);
-        if let Some(n) = notifications::disconnect_notification(&provider_id, was_active, available, &self.settings.notifications, &name_of) {
+        let rules = self.effective_notifications();
+        if let Some(n) = notifications::disconnect_notification(&provider_id, was_active, available, &rules, &name_of) {
             pending.push(n);
         }
 
         let duration_ms = started.elapsed().as_millis() as i64;
-        repo::finish_sync(
-            self.db,
-            sync_id,
-            result.error.is_none(),
-            persist.usage_added,
-            persist.quotas_added,
-            duration_ms,
-            result.error.as_deref(),
-        )?;
+        // Most runs find nothing new, and a lasting problem fails every time: only
+        // new data and new failures are worth a row.
+        let known_error = previous.as_ref().and_then(|p| p.last_error.as_deref());
+        let new_failure = result.error.is_some() && result.error.as_deref() != known_error;
+        if persist.usage_added + persist.quotas_added > 0 || new_failure {
+            repo::record_sync(
+                self.db,
+                &provider_id,
+                trigger,
+                &started_at,
+                duration_ms,
+                persist.usage_added,
+                persist.quotas_added,
+                result.error.as_deref(),
+            )?;
+        }
 
         Ok((
             ProviderRunOutcome {
@@ -352,7 +494,6 @@ impl<'a> Engine<'a> {
                 usage_added: persist.usage_added,
                 quotas_added: persist.quotas_added,
                 sessions_added: persist.sessions_added,
-                models_added: persist.models_added,
                 message: result.message.clone(),
                 error: result.error.clone(),
                 duration_ms,
@@ -365,6 +506,7 @@ impl<'a> Engine<'a> {
     /// Writes one collection result into the database (transaction-safe).
     pub fn persist(&self, result: &mut CollectionResult) -> Result<PersistOutcome> {
         let mut outcome = PersistOutcome::default();
+        let tx = self.db.begin()?;
         repo::ensure_provider(self.db, &result.provider_id, &result.display_name, "subscription")?;
         repo::ensure_tool(self.db, &result.tool_id, &result.display_name)?;
         for model in &result.models {
@@ -382,7 +524,9 @@ impl<'a> Engine<'a> {
             }
         }
         for record in result.usage.iter_mut() {
-            repo::ensure_provider(
+            // Insert only: usage may belong to a provider that is also an
+            // integration ("anthropic"), whose name must not be overwritten.
+            repo::ensure_provider_insert_only(
                 self.db,
                 record.provider_id.as_str(),
                 &crate::models::provider_display_name(record.provider_id.as_str()),
@@ -392,9 +536,13 @@ impl<'a> Engine<'a> {
             if repo::insert_usage_record_counted(self.db, record)? {
                 outcome.usage_added += 1;
             }
-            outcome.usage_seen += 1;
         }
         for quota in &result.quotas {
+            if repo::newer_reading_exists(self.db, quota)? {
+                // The plan came with the same old reading.
+                result.plan = None;
+                continue;
+            }
             let (added, reset) = repo::insert_quota_snapshot(self.db, quota)?;
             if added {
                 outcome.quotas_added += 1;
@@ -403,6 +551,7 @@ impl<'a> Engine<'a> {
                 outcome.resets.push(r);
             }
         }
+        tx.commit()?;
         Ok(outcome)
     }
 
@@ -415,11 +564,7 @@ impl<'a> Engine<'a> {
     /// Applies the configured retention policy (never deletes history when the
     /// retention window is 0 / "keep forever").
     pub fn apply_retention(&self) -> Result<(usize, usize, usize)> {
-        let out = repo::queries::apply_retention(self.db, &self.settings.retention)?;
-        if out.0 > 0 {
-            repo::rebuild_daily_rollups(self.db)?;
-        }
-        Ok(out)
+        repo::queries::apply_retention(self.db, &self.settings.retention)
     }
 }
 
@@ -454,7 +599,7 @@ mod tests {
     use super::*;
     use crate::paths::{HostOs, PathEnv};
     use crate::providers::common::http::MockHttpClient;
-    use crate::security::MemorySecretStore;
+    use crate::security::{MemorySecretStore, SecretStore};
     use chrono::TimeZone;
 
     fn engine_fixture<'a>(
@@ -520,6 +665,12 @@ mod tests {
         let second = engine.collect_all("manual").unwrap();
         assert_eq!(first.total_usage_added, 1);
         assert_eq!(second.total_usage_added, 0, "second run adds nothing");
+        let claude = repo::queries::list_integrations(&db)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.provider_id == "anthropic")
+            .unwrap();
+        assert_eq!(claude.display_name, "Claude Code", "usage records do not rename the integration");
         let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM usage_records", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
         let totals = repo::queries::usage_totals(&db, &Default::default()).unwrap();
@@ -595,6 +746,49 @@ mod tests {
     }
 
     #[test]
+    fn second_pass_with_nothing_new_reports_active_with_tracked_total() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let proj = home.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        let ts = (chrono::Utc::now() - chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let line = format!(
+            "{{\"type\":\"assistant\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-opus-4-5\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":10}}}}}}\n"
+        );
+        std::fs::write(proj.join("s.jsonl"), line).unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+
+        let first = engine.collect_all("manual").unwrap();
+        let first_claude = first.providers.iter().find(|p| p.provider_id == "anthropic").unwrap();
+        assert_eq!(first_claude.state, IntegrationState::Active);
+        assert_eq!(first_claude.usage_added, 1);
+
+        let second = engine.collect_all("manual").unwrap();
+        let second_claude = second.providers.iter().find(|p| p.provider_id == "anthropic").unwrap();
+        assert_eq!(second_claude.usage_added, 0, "second pass finds nothing new");
+        assert_eq!(
+            second_claude.state,
+            IntegrationState::Active,
+            "recent tracked usage keeps an integration active across idle passes"
+        );
+        let msg = second_claude.message.as_deref().unwrap_or_default();
+        assert!(msg.contains("1 request(s) tracked in total"), "message was: {msg}");
+        let stored = repo::queries::list_integrations(&db)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.provider_id == "anthropic")
+            .unwrap();
+        assert_eq!(stored.state, "active");
+        assert!(stored.message.unwrap_or_default().contains("1 request(s) tracked in total"));
+    }
+
+    #[test]
     fn single_provider_collection_works_independently() {
         let db = Database::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -607,6 +801,57 @@ mod tests {
         assert_eq!(outcome.provider_id, "opencode");
         assert!(!outcome.detected);
         assert!(engine.collect_provider("nope", "manual").unwrap().is_none());
+    }
+
+    #[test]
+    fn file_changes_do_not_run_a_disabled_provider() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let mut settings = AppSettings::default();
+        settings.disabled_providers = vec!["opencode".into()];
+        let engine = Engine::new(&db, settings, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        assert!(engine.collect_provider("opencode", TRIGGER_FILE_CHANGE).unwrap().is_none());
+        assert!(engine.collect_provider("opencode", "manual").unwrap().is_some());
+    }
+
+    #[test]
+    fn alert_rules_decide_which_notifications_fire() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        assert_eq!(engine.effective_notifications().thresholds, vec![50.0, 75.0, 90.0, 95.0], "no rules: settings apply");
+
+        engine.ensure_reference_data().unwrap();
+        for mut row in repo::queries::list_alert_configs(&db).unwrap() {
+            if row.threshold == Some(90.0) || row.kind == "quota-reset" {
+                row.enabled = false;
+                repo::queries::upsert_alert_config(&db, &row).unwrap();
+            }
+        }
+        repo::queries::upsert_alert_config(
+            &db,
+            &repo::queries::AlertConfigRow {
+                id: "threshold-85".into(),
+                provider_id: None,
+                kind: "threshold".into(),
+                threshold: Some(85.0),
+                enabled: true,
+                cooldown_minutes: 30,
+            },
+        )
+        .unwrap();
+        let rules = engine.effective_notifications();
+        assert_eq!(rules.thresholds, vec![50.0, 75.0, 85.0, 95.0]);
+        assert!(!rules.notify_on_reset);
+        assert!(rules.notify_on_disconnect);
+        assert!(!rules.notify_on_stale_data);
     }
 
     #[test]
@@ -626,5 +871,157 @@ mod tests {
         let names = provider_names();
         assert_eq!(names.get("anthropic").map(|s| s.as_str()), Some("Claude Code"));
         assert!(chrono::Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).single().is_some());
+    }
+
+    /// One Codex reading of the weekly limit, `hours` ago.
+    fn codex_reading(hours: i64, used: i64, plan: &str) -> String {
+        let at = (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let reset = (chrono::Utc::now() + chrono::Duration::days(2)).timestamp();
+        format!(
+            "{{\"timestamp\":\"{at}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{{\"plan_type\":\"{plan}\",\"primary\":{{\"used_percent\":{used},\"window_minutes\":10080,\"resets_at\":{reset}}}}}}}}}\n"
+        )
+    }
+
+    #[test]
+    fn an_archived_codex_file_does_not_replace_the_newest_limit() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".codex").join("sessions");
+        let archive = dir.path().join(".codex").join("archived_sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(sessions.join("rollout-old.jsonl"), codex_reading(48, 10, "free")).unwrap();
+        std::fs::write(sessions.join("rollout-new.jsonl"), codex_reading(1, 90, "plus")).unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap()), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        engine.collect_all("manual").unwrap();
+
+        std::fs::rename(sessions.join("rollout-old.jsonl"), archive.join("rollout-old.jsonl")).unwrap();
+        let second = engine.collect_all("manual").unwrap();
+        assert!(second.notifications.iter().all(|n| !n.title.contains("reset")), "no reset happened");
+        let used = repo::queries::latest_quotas(&db)
+            .unwrap()
+            .into_iter()
+            .find(|q| q.provider_id.as_str() == ProviderId::OPENAI_CODEX)
+            .unwrap()
+            .used_percent;
+        assert_eq!(used, Some(90.0));
+        let rows = repo::queries::list_integrations(&db).unwrap();
+        let codex = rows.iter().find(|r| r.provider_id == ProviderId::OPENAI_CODEX).unwrap();
+        assert_eq!(codex.plan.as_deref(), Some("ChatGPT Plus"));
+    }
+
+    #[test]
+    fn a_growing_openai_day_is_counted_once() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecretStore::new();
+        secrets.set(&crate::security::secret_ref_for(ProviderId::OPENAI_API), "key").unwrap();
+        let day = chrono::Utc::now().timestamp() / 86_400 * 86_400;
+        for tokens in [1000, 2000, 3000] {
+            let body = format!(
+                "{{\"data\":[{{\"start_time\":{day},\"results\":[{{\"model\":\"gpt-5\",\"input_tokens\":{tokens},\"output_tokens\":0}}]}}]}}"
+            );
+            let http = MockHttpClient::new().with_json("https://api.openai.com/v1/organization/usage", 200, &body);
+            let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+            let engine = engine_fixture(&db, env, &http, &secrets);
+            engine.ensure_reference_data().unwrap();
+            engine.collect_provider(ProviderId::OPENAI_API, "manual").unwrap();
+        }
+        let (provider_id, tool_id) = crate::providers::usage_scope(ProviderId::OPENAI_API);
+        let page = repo::queries::UsageFilter { provider_id, tool_id, ..Default::default() };
+        let totals = repo::queries::usage_totals(&db, &page).unwrap();
+        assert_eq!((totals.requests, totals.total_tokens), (1, 3000), "the page of the integration shows it");
+    }
+
+    struct CrashingReader;
+
+    impl ProviderAdapter for CrashingReader {
+        fn id(&self) -> &'static str {
+            ProviderId::CUSTOM
+        }
+        fn display_name(&self) -> &'static str {
+            "Crashing"
+        }
+        fn tool_id(&self) -> &'static str {
+            ToolId::CUSTOM
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+        fn description(&self) -> &'static str {
+            "Crashes on every read"
+        }
+        fn collect(&self, _ctx: &CollectContext<'_>) -> CollectionResult {
+            assert!(reader_running());
+            panic!("bad value")
+        }
+    }
+
+    #[test]
+    fn a_crashing_reader_is_reported_and_a_lasting_failure_recorded_once() {
+        let db = Database::open_in_memory().unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, "/nowhere"), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let cursors = BTreeMap::new();
+        let ctx = CollectContext {
+            env: &engine.env,
+            settings: &engine.settings,
+            config: ProviderConfig::default(),
+            http: &http,
+            secrets: &secrets,
+            now: chrono::Utc::now(),
+            cursors: &cursors,
+        };
+        for _ in 0..3 {
+            let (outcome, _, _) = engine.run_one(&CrashingReader, &ctx, "manual").unwrap();
+            assert_eq!(outcome.state, IntegrationState::Error);
+            assert!(outcome.error.unwrap().contains("bad value"));
+        }
+        assert!(!reader_running());
+        assert_eq!(repo::queries::recent_syncs(&db, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn runs_without_news_are_not_recorded() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".codex").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("rollout-a.jsonl"), codex_reading(1, 40, "plus")).unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap()), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        for _ in 0..3 {
+            engine.collect_all("schedule").unwrap();
+        }
+        let runs = repo::queries::recent_syncs(&db, 100).unwrap();
+        assert_eq!(runs.len(), 1, "only the run that found the limit");
+        assert_eq!((runs[0].provider_id.as_str(), runs[0].quotas_added, runs[0].ok), (ProviderId::OPENAI_CODEX, 1, true));
+    }
+
+    #[test]
+    fn a_configured_folder_is_used_everywhere() {
+        let db = Database::open_in_memory().unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, "/home/dev"), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let paths = |provider: &str| -> Vec<PathBuf> {
+            engine.watched_folders().into_iter().filter(|w| w.provider_id == provider).map(|w| w.path).collect()
+        };
+        assert_eq!(paths(ProviderId::OPENCODE), engine.env.opencode_dirs());
+        assert_eq!(paths(ProviderId::CLAUDE), [engine.env.claude_projects_dir()]);
+
+        repo::set_integration_config(&db, ProviderId::OPENCODE, r#"{"values":{"opencodeDir":"/data/oc"}}"#).unwrap();
+        repo::set_integration_config(&db, ProviderId::CLAUDE, r#"{"values":{"claudeDir":"~/work/claude"}}"#).unwrap();
+        assert_eq!(paths(ProviderId::OPENCODE), [PathBuf::from("/data/oc")]);
+        assert_eq!(paths(ProviderId::CLAUDE), [PathBuf::from("/home/dev/work/claude").join("projects")]);
+        assert_eq!(
+            engine.config_for(ProviderId::CLAUDE).get("opencodeDir"),
+            Some("/data/oc"),
+            "Claude's limits are read from the same folder"
+        );
     }
 }

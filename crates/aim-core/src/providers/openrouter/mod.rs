@@ -127,7 +127,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             DISPLAY_NAME,
             TOOL_ID,
             sources,
-            "Add an OpenRouter API key in Settings → Providers → OpenRouter to read your credit usage and limit. The key is stored encrypted with Windows DPAPI and never written to the database or logs.",
+            "Add an OpenRouter API key in Providers → OpenRouter → Details to read your credit usage and limit. The key is stored encrypted with Windows DPAPI and never written to the database or logs.",
             caps,
         );
         r.state = Some(IntegrationState::NeedsConfiguration);

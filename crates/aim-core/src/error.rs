@@ -68,10 +68,4 @@ impl AimError {
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         AimError::Io { path: path.into(), source }
     }
-
-    /// True when the error means "this provider simply has no local data",
-    /// which is a normal state rather than a failure worth alerting about.
-    pub fn is_missing_data(&self) -> bool {
-        matches!(self, AimError::ProviderDataMissing { .. })
-    }
 }

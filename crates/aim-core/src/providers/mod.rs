@@ -108,6 +108,26 @@ pub fn find_adapter(id: &str) -> Option<Box<dyn ProviderAdapter>> {
     registry().into_iter().find(|a| a.id() == id)
 }
 
+/// Maps an integration id to the usage-record filter covering its history.
+///
+/// Integrations that record usage may do so under a provider id that differs
+/// from the integration id (Codex and the OpenAI API both store `openai`), so
+/// they are scoped by `tool_id` instead. Everything else falls back to a plain
+/// provider-id filter.
+pub fn usage_scope(integration_id: &str) -> (Option<String>, Option<String>) {
+    match find_adapter(integration_id) {
+        Some(adapter) => {
+            let caps = adapter.capabilities();
+            if caps.local_usage_records {
+                (None, Some(adapter.tool_id().to_string()))
+            } else {
+                (Some(adapter.id().to_string()), None)
+            }
+        }
+        None => (Some(integration_id.to_string()), None),
+    }
+}
+
 /// Helper used by collectors to build a "not installed / no data yet" result.
 pub fn not_detected(
     provider_id: &str,
@@ -197,6 +217,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn usage_scope_routes_integrations_to_provider_or_tool() {
+        // Local-history integrations are filtered by tool id.
+        assert_eq!(
+            usage_scope(ProviderId::OPENAI_CODEX),
+            (None, Some(ToolId::CODEX.to_string()))
+        );
+        assert_eq!(
+            usage_scope(ProviderId::CLAUDE),
+            (None, Some(ToolId::CLAUDE_CODE.to_string()))
+        );
+        assert_eq!(
+            usage_scope(ProviderId::OPENAI_API),
+            (None, Some(ToolId::OPENAI_API.to_string()))
+        );
+        // An integration without usage records stays on the provider id.
+        assert_eq!(
+            usage_scope(ProviderId::OPENROUTER),
+            (Some(ProviderId::OPENROUTER.to_string()), None)
+        );
+        // Unknown ids fall back to a provider filter.
+        assert_eq!(
+            usage_scope("unknown-integration"),
+            (Some("unknown-integration".to_string()), None)
+        );
     }
 
     #[test]

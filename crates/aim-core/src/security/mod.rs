@@ -8,8 +8,8 @@
 //!   decrypt them.
 //! * On other platforms (development/CI) an in-memory store is used, so nothing
 //!   is ever written to disk in plaintext.
-//! * [`redact`] and [`redact_json`] are used by the logging layer so that even
-//!   accidental logging of a config blob cannot leak a credential.
+//! * [`redact`] is used by the logging layer so that even an accidentally logged
+//!   header or URL cannot leak a credential.
 
 use crate::error::Result;
 use std::collections::HashMap;
@@ -248,33 +248,6 @@ pub fn redact(input: &str) -> String {
     out
 }
 
-/// Redacts credential-looking fields inside a JSON string.
-pub fn redact_json(input: &str) -> String {
-    const FIELDS: [&str; 8] = ["apiKey", "api_key", "token", "accessToken", "apiToken", "password", "secret", "authorization"];
-    let mut out = input.to_string();
-    for field in FIELDS {
-        let pattern = format!("\"{field}\"");
-        let mut search_from = 0usize;
-        while let Some(found) = out[search_from..].find(&pattern) {
-            let absolute = search_from + found;
-            let after = absolute + pattern.len();
-            if let Some(colon) = out[after..].find(':') {
-                let value_start = after + colon + 1;
-                if let Some(q1) = out[value_start..].find('"') {
-                    let s = value_start + q1 + 1;
-                    if let Some(q2) = out[s..].find('"') {
-                        out.replace_range(s..s + q2, "***");
-                        search_from = s + 3;
-                        continue;
-                    }
-                }
-            }
-            search_from = after;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,15 +268,6 @@ mod tests {
         assert_eq!(redact("Authorization: Bearer abc123"), "Authorization: Bearer ***");
         assert_eq!(redact("key sk-abcdefghij more"), "key sk-*** more");
         assert_eq!(redact("no secrets here"), "no secrets here");
-    }
-
-    #[test]
-    fn redacts_json_credentials() {
-        let input = r#"{"apiKey":"sk-secret","username":"alice"}"#;
-        let out = redact_json(input);
-        assert!(out.contains("\"apiKey\":\"***\""));
-        assert!(out.contains("\"username\":\"alice\""));
-        assert!(!out.contains("sk-secret"));
     }
 
     #[test]

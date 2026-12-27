@@ -11,19 +11,25 @@ directory; all paths can be overridden in Settings → Providers or via
   `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_creation_input_tokens`; `timestamp` is the request time; `sessionId`,
   `cwd`, `version` identify session/project. Read incrementally with byte cursors.
-- **Quota**: Claude Code does not write subscription quota to disk on its own.
-  The app generates a **statusline bridge** snippet (Settings → Providers →
-  Claude → “Set up quota reporting”) that adds a tiny script to Claude Code's
-  statusline, which writes a small JSON file into the app's bridge directory.
-  Without the bridge file the provider is shown as
-  *“Connected — quota not available without the statusline bridge”*, with usage
-  still tracked. Emails and account ids found in transcripts are masked
-  (`u***@domain`).
+  Requests OpenCode makes by launching Claude Code are written to these same
+  transcripts with `entrypoint: "opencode"`. They are stored once, with
+  `tool_id = claude-code` and `via_tool_id = opencode`, and listed under both.
+- **Quota**: read from one of two places; the most recent reading wins.
+  - **OpenCode**: with each finished Claude reply OpenCode stores the limits
+    Claude returned (`data.native.rateLimit.unifiedWindows` in `opencode.db`),
+    each with the used share (`utilization`, 0 to 1) and `resetsAt`. No setup is
+    needed. Not read while the OpenCode integration is disabled.
+  - **Statusline bridge**: an optional snippet (Providers → Claude Code →
+    Details) makes Claude Code write the same figures to a file. Claude Code
+    only renders the statusline when it runs interactively in a terminal.
+  Without either, the limits are shown as not available and usage is still
+  tracked. Emails and account ids are masked (`u***@domain`).
 - **Plan**: from the bridge payload when present.
 
 ## Codex CLI (`openai-codex`)
 
-- **Sessions**: `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
+- **Sessions**: `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and compressed
+  `rollout-*.jsonl.zst` files; archived sessions are read too.
 - **Token events**: `event_msg` payloads of type `token_count` with
   `info.total_token_usage` (running totals; cached input is *included* and split
   out), `info.last_token_usage` (preferred per-request delta) and optional
@@ -38,10 +44,12 @@ directory; all paths can be overridden in Settings → Providers or via
 - **Database**: `opencode.db` in the OpenCode data directory
   (`~/.local/share/opencode` on Linux, `%LOCALAPPDATA%/opencode` on Windows;
   `OPENCODE_DB` env var or settings override wins). Two generations are read:
-  - **v2**: `session_v2` + `session_message` (message JSON in `data`,
-    `type = 'assistant'` filtered; model/provider from
-    `data.model.{id,providerID}`, tokens from `data.tokens` incl. cache, cost
-    from `data.cost`).
+  - **v2**: `session_v2` + `session_message` (message JSON in `data`, where the
+    role is held in the row's `type` column and the payload itself carries
+    neither `role` nor `type`; model/provider from
+    `data.model.{id,providerID}` or `modelID`/`providerID`, tokens from
+    `data.tokens` incl. nested `cache.read`/`cache.write`, reasoning folded into
+    output, cost from `data.cost`).
   - **v1**: `message` + `session` tables with the same JSON-in-column shape.
 - **Legacy**: pre-1.2 JSON storage under `storage/message/<session>/<msg>.json`
   and `storage/session/...` when no database exists.
@@ -49,8 +57,15 @@ directory; all paths can be overridden in Settings → Providers or via
   is taken to a temp file and read instead — OpenCode never notices.
 - **Attribution**: every usage record keeps the *upstream* provider (anthropic,
   openrouter, openai, …) while `tool_id` stays `opencode`; the OpenCode page
-  aggregates both views.
-- **Quota**: not reported by OpenCode → always shown as unavailable, never guessed.
+  aggregates both views. Requests OpenCode routes through Claude Code
+  (`claude-agent`) are skipped here while the Claude Code integration is enabled,
+  because they are read from its transcripts. The tool filter also matches
+  `via_tool_id`, so they still appear under OpenCode, and unfiltered totals count
+  them once.
+- **Quota**: OpenCode only reports that free usage has run out
+  (`provider.free-limit` with `retryAfterMs`). While that is in force the app
+  shows 0% left and the reset time; otherwise it shows the limit as not
+  available and never guesses a figure.
 
 ## OpenRouter (`openrouter`)
 
