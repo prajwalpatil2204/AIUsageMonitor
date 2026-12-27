@@ -758,14 +758,14 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context) -> Mo
         ctx.estimates,
     );
     let spec = [
-        ("Model", false, 2.4),
-        ("Provider", false, 1.4),
+        ("Model", false, 2.2),
+        ("Provider", false, 1.2),
         ("Used from", false, 1.8),
-        ("Requests", true, 0.9),
-        ("Tokens", true, 0.9),
-        ("In / out / cache", true, 1.8),
-        ("Cost", true, 0.9),
-        ("Last used", true, 1.4),
+        ("Requests", true, 1.05),
+        ("Tokens", true, 0.95),
+        ("In / out / cache", true, 2.05),
+        ("Cost", true, 0.95),
+        ("Last used", true, 1.6),
     ];
     ModelsView {
         tiles: model(vec![
