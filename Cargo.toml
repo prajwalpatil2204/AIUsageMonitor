@@ -1,11 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/aim-core", "crates/aim-cli", "src-tauri"]
+members = ["crates/aim-core", "crates/aim-cli", "crates/aim-app"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.2"
+authors = ["Prajwal Patil"]
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
@@ -20,9 +21,7 @@ dirs = "5"
 notify = "7"
 tempfile = "3"
 
-# Release profile tuned for a small, low-memory Windows desktop binary.
-# (LTO is disabled on purpose: it keeps peak link memory under ~1.5 GB and the
-# installer small enough while still producing an optimised build.)
+# LTO is off to keep the memory needed for linking low.
 [profile.release]
 opt-level = 2
 lto = false
@@ -32,11 +31,8 @@ strip = "symbols"
 panic = "unwind"
 incremental = false
 
-# The windows/windows-rs FFI crates are thin API wrappers thousands of
-# functions wide; optimising them barely shrinks them but blows up rustc's
-# peak memory (they alone can exceed a 1 GB build host). Compiling them at O0
-# costs nothing measurable at runtime — every call is a couple of FFI stubs —
-# and keeps the whole shell buildable on memory-constrained machines.
+# The windows crates are thin wrappers around system calls: optimising them gains
+# nothing and needs a lot of memory.
 [profile.release.package.windows]
 opt-level = 0
 codegen-units = 1
@@ -70,13 +66,6 @@ codegen-units = 1
 [profile.release.package.windows-interface]
 opt-level = 0
 codegen-units = 1
-[profile.release.package.webview2-com]
-opt-level = 0
-codegen-units = 1
-[profile.release.package.webview2-com-sys]
-opt-level = 0
-codegen-units = 1
-
 
 [profile.dev]
 opt-level = 0

@@ -1,0 +1,93 @@
+//! AI Usage Monitor: native Windows desktop app by Prajwal Patil.
+//!
+//! A thin shell around `aim-core`: it owns the database handle, the background
+//! collection, the tray icon, the overlay and the dashboard. All numbers come
+//! from aim-core, which is shared with the headless CLI.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
+compile_error!("AI Usage Monitor is a Windows app; use the aim-cli crate on other systems.");
+
+mod backend;
+mod charts;
+mod format;
+mod state;
+mod ui;
+mod win;
+
+use aim_core::db::Database;
+use aim_core::paths::PathEnv;
+use aim_core::providers::common::http::UreqClient;
+use aim_core::scheduler::SingleFlight;
+use state::{AppState, MonitorShared};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+static STARTUP_LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+fn main() {
+    let env = PathEnv::from_process();
+    let app_data_dir = env.app_data_dir();
+    let _ = std::fs::create_dir_all(&app_data_dir);
+    let _ = STARTUP_LOG.set(app_data_dir.join("startup.log"));
+
+    // Without a console a panic would look like "nothing happened".
+    std::panic::set_hook(Box::new(|info| {
+        let message = format!("Unexpected error: {info}");
+        startup_log(&message);
+        // A crashed reader is caught and shown as that provider's error.
+        if !aim_core::engine::reader_running() {
+            win::error_box(&message);
+        }
+    }));
+
+    if !win::claim_single_instance(ui::request_show) {
+        return;
+    }
+    startup_log(concat!("starting ", env!("CARGO_PKG_VERSION")));
+    if let Err(message) = run(env, &app_data_dir) {
+        startup_log(&message);
+        win::error_box(&message);
+        std::process::exit(1);
+    }
+    startup_log("closed");
+}
+
+fn run(env: PathEnv, app_data_dir: &Path) -> Result<(), String> {
+    let log_path = aim_core::logging::init_logging(app_data_dir, "info", false);
+    let db_path = app_data_dir.join("ai-usage-monitor.db");
+    let db = Database::open(&db_path).map_err(|e| format!("Could not open the database {}: {e}", db_path.display()))?;
+    db.migrate().map_err(|e| format!("Could not update the database: {e}"))?;
+
+    win::register_notifications(app_data_dir, ui::request_show);
+    let state = Arc::new(AppState {
+        db: Mutex::new(db),
+        db_path,
+        env,
+        http: UreqClient::default(),
+        secrets: Arc::from(aim_core::security::default_secret_store(app_data_dir)),
+        single_flight: SingleFlight::new(),
+        monitor: Mutex::new(MonitorShared::default()),
+        log_path,
+        on_change: ui::request_reload,
+    });
+    {
+        let db = state.lock_db().map_err(|e| e.to_string())?;
+        if let Err(e) = state.engine(&db).ensure_reference_data() {
+            tracing::error!(error = %e, "failed to seed reference data");
+        }
+    }
+
+    let autostarted = std::env::args().any(|arg| arg == win::MINIMIZED_ARG);
+    ui::run(state, autostarted).map_err(|e| format!("Could not start the window system: {e}"))
+}
+
+/// Append-only log that works even when normal logging never starts.
+fn startup_log(message: &str) {
+    use std::io::Write as _;
+    let Some(path) = STARTUP_LOG.get() else { return };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "[{}] {message}", aim_core::util_time::now_utc());
+    }
+}

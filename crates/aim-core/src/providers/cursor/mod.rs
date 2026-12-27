@@ -64,7 +64,7 @@ impl ProviderAdapter for CursorAdapter {
 }
 
 /// Parses `/teams/filtered-usage-events` into usage records.
-pub fn parse_usage_events(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<UsageRecord> {
+pub fn parse_usage_events(raw: &str) -> Vec<UsageRecord> {
     let mut out = Vec::new();
     let Ok(v) = serde_json::from_str::<Value>(raw) else { return out };
     let events = v
@@ -73,7 +73,7 @@ pub fn parse_usage_events(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<
         .or_else(|| v.get("events").and_then(|e| e.as_array()))
         .or_else(|| v.get("data").and_then(|e| e.as_array()));
     let Some(events) = events else { return out };
-    for (i, e) in events.iter().enumerate() {
+    for e in events {
         let model = e
             .get("model")
             .and_then(|m| m.as_str())
@@ -83,11 +83,18 @@ pub fn parse_usage_events(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<
         if model.is_empty() {
             continue;
         }
-        let ts = e
-            .get("timestamp")
-            .and_then(|t| t.as_i64().and_then(crate::util_time::from_unix_millis).or_else(|| t.as_i64().and_then(crate::util_time::from_unix_secs)))
-            .or_else(|| e.get("timestamp").and_then(|t| t.as_str()).and_then(crate::util_time::normalize_ts))
-            .unwrap_or_else(crate::util_time::now_utc);
+        // Milliseconds since 1970, sent as text or as a number. An event without a
+        // time cannot be recognised on the next read, so it is left out.
+        let Some((sent_at, ts)) = e.get("timestamp").and_then(|t| {
+            let text = t.as_str().map(str::to_string).or_else(|| t.as_i64().map(|n| n.to_string()))?;
+            let ts = match text.parse::<i64>() {
+                Ok(ms) => crate::util_time::from_unix_millis(ms),
+                Err(_) => crate::util_time::normalize_ts(&text),
+            }?;
+            Some((text, ts))
+        }) else {
+            continue;
+        };
         let usage = e.get("tokenUsage");
         let get = |k: &str| usage.and_then(|u| u.get(k)).and_then(|x| x.as_i64()).unwrap_or(0);
         let charged_cents = e.get("chargedCents").and_then(|c| c.as_f64());
@@ -102,8 +109,14 @@ pub fn parse_usage_events(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<
             continue;
         }
         let user = e.get("userEmail").and_then(|u| u.as_str()).unwrap_or("");
+        // Built from what the event says, never from its place in the list.
+        let identity = if tokens.is_empty() {
+            format!("{user}:{sent_at}")
+        } else {
+            format!("{}:{}:{}:{}", tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
+        };
         out.push(UsageRecord {
-            dedupe_key: format!("cursor:{ts}:{model}:{user}:{i}"),
+            dedupe_key: format!("cursor:{ts}:{model}:{identity}"),
             tool_id: ToolId::new(TOOL_ID),
             provider_id: ProviderId::new(PROVIDER_ID),
             model_id: model.clone(),
@@ -115,10 +128,10 @@ pub fn parse_usage_events(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<
             tokens,
             reported_cost_usd: charged_cents.map(|c| c / 100.0),
             estimated_cost_usd: charged_cents.map(|c| c / 100.0),
+            via_tool_id: None,
             cost_source: if charged_cents.is_some() { QuotaSource::ProviderReported } else { QuotaSource::Unavailable },
         });
     }
-    let _ = now;
     out
 }
 
@@ -169,7 +182,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             sources,
             state: Some(IntegrationState::Blocked),
             message: Some(
-                "Cursor is installed, but Cursor publishes no usage API for individual plans — the included-usage percentage exists only behind the logged-in dashboard. If you have a team/enterprise Admin API key, add it in Settings → Providers → Cursor to import real spend and token usage."
+                "Cursor is installed, but Cursor publishes no usage API for individual plans — the included-usage percentage exists only behind the logged-in dashboard. If you have a team/enterprise Admin API key, add it in Providers → Cursor → Details to import real spend and token usage."
                     .into(),
             ),
             capabilities: caps,
@@ -206,7 +219,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
     );
     match ctx.http.post_json(&format!("{API_BASE}/teams/filtered-usage-events"), &headers, &body) {
         Ok(resp) if resp.is_success() => {
-            result.usage = parse_usage_events(&resp.body, now);
+            result.usage = parse_usage_events(&resp.body);
             result.state = Some(IntegrationState::Active);
             result.message = Some(format!("Imported {} Cursor usage event(s) from the Admin API", result.usage.len()));
         }
@@ -288,7 +301,7 @@ mod tests {
     #[test]
     fn parses_filtered_usage_events() {
         let raw = r#"{"usageEvents":[{"timestamp":1798156800000,"model":"claude-sonnet-4-5","userEmail":"a@example.com","tokenUsage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":50,"cacheWriteTokens":10},"chargedCents":3.5}]}"#;
-        let events = parse_usage_events(raw, now());
+        let events = parse_usage_events(raw);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].model_id, "claude-sonnet-4-5");
         assert_eq!(events[0].tokens.input, 100);
@@ -354,5 +367,23 @@ mod tests {
         let q = out.quotas.iter().find(|q| q.label == "Team spending limit").unwrap();
         assert_eq!(q.used_percent, Some(25.0));
         assert_eq!(q.source, QuotaSource::LocallyEstimated);
+    }
+
+    #[test]
+    fn an_event_keeps_its_key_when_the_list_changes() {
+        // Cursor sends the time as text.
+        let a = r#"{"timestamp":"1798156800123","model":"gpt-5","tokenUsage":{"inputTokens":10,"outputTokens":5}}"#;
+        let b = r#"{"timestamp":"1798156900000","model":"gpt-5","userEmail":"a@example.com","chargedCents":4}"#;
+        let undated = r#"{"model":"gpt-5","tokenUsage":{"inputTokens":1}}"#;
+        let keys = |events: &[&str]| -> Vec<String> {
+            parse_usage_events(&format!(r#"{{"usageEvents":[{}]}}"#, events.join(",")))
+                .into_iter()
+                .map(|r| r.dedupe_key)
+                .collect()
+        };
+        let first = keys(&[a, undated]);
+        assert_eq!(first, ["cursor:2026-12-25T00:00:00Z:gpt-5:10:5:0:0"]);
+        assert_eq!(keys(&[b, a])[1], first[0]);
+        assert_eq!(keys(&[b, a])[0], keys(&[b])[0]);
     }
 }

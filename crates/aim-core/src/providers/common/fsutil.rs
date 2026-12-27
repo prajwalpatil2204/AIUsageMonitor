@@ -4,7 +4,6 @@
 //! every walk here is depth-limited, count-limited and never follows symlinks
 //! out of the root. Files are only ever opened read-only.
 
-use crate::error::{AimError, Result};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy)]
@@ -67,49 +66,6 @@ fn walk(dir: &Path, depth: usize, extension: Option<&str>, limits: WalkLimits, o
     }
 }
 
-/// Newest-first files modified within the last `days` days (0 = no limit).
-pub fn recent_files(root: &Path, extension: Option<&str>, days: i64, limits: WalkLimits) -> Vec<PathBuf> {
-    let files = collect_files(root, extension, limits);
-    if days <= 0 {
-        return files;
-    }
-    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs((days as u64) * 86_400);
-    files
-        .into_iter()
-        .filter(|p| {
-            std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .map(|m| m >= cutoff)
-                .unwrap_or(true)
-        })
-        .collect()
-}
-
-/// Largest allowed size for JSON state files we parse entirely.
-pub const MAX_STATE_FILE_BYTES: u64 = 16 * 1024 * 1024;
-
-pub fn read_to_string_capped(path: &Path) -> Result<String> {
-    let meta = std::fs::metadata(path).map_err(|e| AimError::io(path.to_path_buf(), e))?;
-    if meta.len() > MAX_STATE_FILE_BYTES {
-        return Err(AimError::InvalidData(format!(
-            "{} is larger than the {} MB safety cap",
-            path.display(),
-            MAX_STATE_FILE_BYTES / (1024 * 1024)
-        )));
-    }
-    std::fs::read_to_string(path).map_err(|e| AimError::io(path.to_path_buf(), e))
-}
-
-pub fn exists_dir(p: &Path) -> bool {
-    p.is_dir()
-}
-
-/// Sanitises a path for display in the UI (never leaks the user name in logs we
-/// export, but keeps enough information for diagnostics).
-pub fn display_path(p: &Path) -> String {
-    p.display().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,13 +94,5 @@ mod tests {
     #[test]
     fn missing_directory_yields_no_files() {
         assert!(collect_files(Path::new("/definitely/not/here"), Some("jsonl"), WalkLimits::default()).is_empty());
-    }
-
-    #[test]
-    fn capped_read_refuses_huge_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("big.json");
-        std::fs::write(&p, vec![b'x'; 64]).unwrap();
-        assert_eq!(read_to_string_capped(&p).unwrap().len(), 64);
     }
 }

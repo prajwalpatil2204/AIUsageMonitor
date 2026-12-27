@@ -9,7 +9,6 @@
 //! All functions are pure with respect to an injected [`PathEnv`], so the whole
 //! discovery layer is unit-tested against fake Windows/macOS/Linux layouts.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -171,10 +170,6 @@ impl PathEnv {
         self.codex_dir().join("sessions")
     }
 
-    pub fn codex_archived_sessions_dir(&self) -> PathBuf {
-        self.codex_dir().join("archived_sessions")
-    }
-
     /// OpenCode data directory. The documented default is
     /// `${XDG_DATA_HOME:-~/.local/share}/opencode`, and current builds on
     /// Windows use `%USERPROFILE%\.local\share\opencode`; older builds used
@@ -224,26 +219,6 @@ impl PathEnv {
         }
         out.dedup();
         out
-    }
-}
-
-/// One inspected location, surfaced in diagnostics so users can see exactly
-/// where the application looked.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbeResult {
-    pub label: String,
-    pub path: String,
-    pub exists: bool,
-    pub is_dir: bool,
-}
-
-pub fn probe(label: &str, path: &Path) -> ProbeResult {
-    ProbeResult {
-        label: label.to_string(),
-        path: path.display().to_string(),
-        exists: path.exists(),
-        is_dir: path.is_dir(),
     }
 }
 

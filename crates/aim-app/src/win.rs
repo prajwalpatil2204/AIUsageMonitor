@@ -1,0 +1,387 @@
+//! Everything that talks to Windows directly: window styles, notifications,
+//! autostart, single instance, theme and file dialogs.
+
+use aim_core::settings::{MonitorPreference, OverlayAnchor, OverlaySettings};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::path::Path;
+use std::sync::OnceLock;
+use windows::core::{w, Result, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::Win32::Foundation::{
+    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND, POINT, RECT,
+};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, MessageBoxW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+pub const APP_NAME: &str = aim_core::APP_NAME;
+/// Identifies the app to Windows notifications.
+const APP_USER_MODEL_ID: &str = "PrajwalPatil.AIUsageMonitor";
+/// Passed by the autostart entry so the app starts in the tray.
+pub const MINIMIZED_ARG: &str = "--minimized";
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+// ---------------------------------------------------------------------------
+// Registry (current user)
+// ---------------------------------------------------------------------------
+
+fn write_text(key: &str, name: &str, value: &str) -> Result<()> {
+    let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    let bytes = (wide.len() * 2) as u32;
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
+            REG_SZ.0,
+            Some(wide.as_ptr().cast()),
+            bytes,
+        )
+        .ok()
+    }
+}
+
+fn delete_value(key: &str, name: &str) -> Result<()> {
+    let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name)) };
+    if result == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    result.ok()
+}
+
+fn has_text(key: &str, name: &str) -> bool {
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, None, None)
+            .is_ok()
+    }
+}
+
+/// True when Windows apps use the dark theme.
+pub fn system_is_dark() -> bool {
+    let mut light = 1u32;
+    let mut size = 4u32;
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    light == 0
+}
+
+// ---------------------------------------------------------------------------
+// Start with Windows
+// ---------------------------------------------------------------------------
+
+pub fn autostart_enabled() -> bool {
+    if !has_text(RUN_KEY, APP_NAME) {
+        return false;
+    }
+    // Task Manager's "Startup apps" list turns an entry off here: an odd first
+    // byte means disabled.
+    let mut data = [0u8; 12];
+    let mut size = data.len() as u32;
+    let found = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(RUN_APPROVED_KEY),
+            &HSTRING::from(APP_NAME),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    !(found && data[0] % 2 == 1)
+}
+
+pub fn set_autostart(enabled: bool) -> Result<()> {
+    // Removing the Task Manager flag lets the user's latest choice win.
+    delete_value(RUN_APPROVED_KEY, APP_NAME)?;
+    if !enabled {
+        return delete_value(RUN_KEY, APP_NAME);
+    }
+    let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_thread())?;
+    write_text(RUN_KEY, APP_NAME, &format!("\"{}\" {MINIMIZED_ARG}", exe.display()))
+}
+
+// ---------------------------------------------------------------------------
+// Single instance
+// ---------------------------------------------------------------------------
+
+const INSTANCE_MUTEX: PCWSTR = w!("Local\\AIUsageMonitor.Instance");
+const SHOW_EVENT: PCWSTR = w!("Local\\AIUsageMonitor.Show");
+
+/// Returns false when the app already runs; that instance is asked to show its
+/// window. Otherwise `on_show` is called whenever a later start asks for it.
+pub fn claim_single_instance(on_show: fn()) -> bool {
+    unsafe {
+        // The handle is kept for the lifetime of the process.
+        let _mutex = CreateMutexW(None, false, INSTANCE_MUTEX);
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, SHOW_EVENT) {
+                let _ = SetEvent(event);
+            }
+            return false;
+        }
+        let Ok(event) = CreateEventW(None, false, false, SHOW_EVENT) else { return true };
+        let event = event.0 as usize;
+        std::thread::spawn(move || loop {
+            WaitForSingleObject(HANDLE(event as *mut _), INFINITE);
+            on_show();
+        });
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+static TOAST_CLICKED: OnceLock<fn()> = OnceLock::new();
+
+/// Registers the name and icon Windows shows on this app's notifications.
+pub fn register_notifications(app_data_dir: &Path, on_click: fn()) {
+    let _ = TOAST_CLICKED.set(on_click);
+    let icon = app_data_dir.join("notification-icon.png");
+    let _ = std::fs::write(&icon, include_bytes!("../icons/128x128.png"));
+    let key = format!(r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}");
+    let registered = write_text(&key, "DisplayName", APP_NAME)
+        .and_then(|()| write_text(&key, "IconUri", &icon.display().to_string()))
+        .and_then(|()| unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_USER_MODEL_ID)) });
+    if let Err(e) = registered {
+        tracing::warn!(error = %e, "notifications not registered");
+    }
+}
+
+pub fn toast(title: &str, body: &str) -> Result<()> {
+    let xml = XmlDocument::new()?;
+    xml.LoadXml(&HSTRING::from(format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        escape_xml(title),
+        escape_xml(body)
+    )))?;
+    let toast = ToastNotification::CreateToastNotification(&xml)?;
+    if let Some(on_click) = TOAST_CLICKED.get() {
+        toast.Activated(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+            on_click();
+            Ok(())
+        }))?;
+    }
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_USER_MODEL_ID))?.Show(&toast)
+}
+
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            // Other control characters are not allowed in XML.
+            c if c.is_control() && c != '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Windows
+// ---------------------------------------------------------------------------
+
+pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
+    let handle = window.window_handle();
+    match handle.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
+    let value = BOOL::from(dark);
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const value).cast(), 4) };
+}
+
+pub fn bring_to_front(hwnd: HWND) {
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+}
+
+/// Makes the overlay a tool window: no taskbar button, never takes keyboard
+/// focus, rounded corners, and the chosen opacity.
+pub fn style_overlay(hwnd: HWND, opacity: f64) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !(WS_EX_APPWINDOW.0 as isize);
+        let wanted = style | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED).0 as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+        let alpha = (opacity.clamp(0.2, 1.0) * 255.0).round() as u8;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
+    }
+}
+
+/// Centers a window in the work area of its monitor, and shrinks it when it is
+/// larger than that.
+pub fn center(hwnd: HWND) {
+    unsafe {
+        let mut rect = RECT::default();
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(hwnd, &mut rect).is_err() || !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        let (w, h) = ((rect.right - rect.left).min(work.right - work.left), (rect.bottom - rect.top).min(work.bottom - work.top));
+        let (x, y) = (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2);
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
+fn topmost(on: bool) -> HWND {
+    if on {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    }
+}
+
+/// Puts the overlay at its anchor, inside the work area of the chosen monitor.
+/// `width` and `height` are logical pixels; returns the scaling of that monitor.
+pub fn anchor_overlay(hwnd: HWND, settings: &OverlaySettings, width: f64, height: f64) -> f64 {
+    unsafe {
+        let mut point = POINT::default();
+        let monitor = match settings.monitor {
+            MonitorPreference::FollowCursor if GetCursorPos(&mut point).is_ok() => {
+                MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+            }
+            _ => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
+        };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return 1.0;
+        }
+        let (mut dpi, mut dpi_y) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        let factor = dpi as f64 / 96.0;
+        let (w, h) = ((width * factor).round() as i32, (height * factor).round() as i32);
+        let (x, y) = anchored_position(info.rcWork, settings.anchor, w, h, (12.0 * factor) as i32);
+        let _ = SetWindowPos(hwnd, Some(topmost(settings.always_on_top)), x, y, w, h, SWP_NOACTIVATE);
+        factor
+    }
+}
+
+fn anchored_position(work: RECT, anchor: OverlayAnchor, w: i32, h: i32, margin: i32) -> (i32, i32) {
+    let x = match anchor {
+        OverlayAnchor::BottomRight => work.right - w - margin,
+        OverlayAnchor::BottomLeft => work.left + margin,
+        OverlayAnchor::BottomCenter => work.left + (work.right - work.left - w) / 2,
+    };
+    (x, work.bottom - h - margin)
+}
+
+pub fn size_of(hwnd: HWND) -> Option<(i32, i32)> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    Some((rect.right - rect.left, rect.bottom - rect.top))
+}
+
+/// Changes the height only. The bottom edge stays where it is, also when the
+/// user moved the overlay.
+pub fn resize_overlay(hwnd: HWND, settings: &OverlaySettings, height: f64, factor: f64) {
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        let h = (height * factor).round() as i32;
+        let insert = Some(topmost(settings.always_on_top));
+        let _ = SetWindowPos(hwnd, insert, rect.left, rect.bottom - h, rect.right - rect.left, h, SWP_NOACTIVATE);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------
+
+/// Opens a folder, a file or an https address with its default app.
+pub fn open(target: &str) {
+    unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// Asks for a database file. Blocks, so it must not run on the UI thread.
+pub fn pick_database() -> Option<String> {
+    let mut file = [0u16; 1024];
+    let filter: Vec<u16> = "Database backup (*.db)\0*.db\0All files\0*.*\0\0".encode_utf16().collect();
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: w!("Restore a database backup"),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut dialog) }.as_bool() {
+        return None;
+    }
+    let end = file.iter().position(|c| *c == 0).unwrap_or(file.len());
+    Some(String::from_utf16_lossy(&file[..end]))
+}
+
+pub fn error_box(message: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(message), &HSTRING::from(APP_NAME), MB_ICONERROR);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_stays_inside_the_work_area() {
+        let work = RECT { left: 100, top: 0, right: 2020, bottom: 1032 };
+        assert_eq!(anchored_position(work, OverlayAnchor::BottomRight, 340, 200, 12), (1668, 820));
+        assert_eq!(anchored_position(work, OverlayAnchor::BottomLeft, 340, 200, 12), (112, 820));
+        assert_eq!(anchored_position(work, OverlayAnchor::BottomCenter, 340, 200, 12), (890, 820));
+    }
+
+    #[test]
+    fn notification_text_is_escaped() {
+        assert_eq!(escape_xml("a<b> & \"c\"\u{1}"), "a&lt;b&gt; &amp; &quot;c&quot; ");
+    }
+}

@@ -1,6 +1,7 @@
 [package]
 name = "aim-core"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,6 +16,10 @@ tracing.workspace = true
 rusqlite.workspace = true
 dirs.workspace = true
 tracing-subscriber.workspace = true
+# Pure-Rust zstd decoder for compressed Codex rollouts (`.jsonl.zst`). Only the
+# std decoding path is enabled (no checksum `hash` feature, no dict_builder),
+# which keeps the dependency graph free of C toolchains.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 # HTTP: on Windows we use the native TLS stack (Schannel, part of the OS) which
 # avoids shipping/compiling a separate crypto provider and keeps the installer

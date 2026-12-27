@@ -171,7 +171,9 @@ pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after
         by_provider.entry(pid).or_default().push(q);
     }
 
-    let mut blocks: Vec<ProviderQuotaBlock> = Vec::new();
+    // Stable block order: providers with current real numbers first, then
+    // providers that only have reset, provider-reported windows, then the rest.
+    let mut blocks: Vec<(u8, ProviderQuotaBlock)> = Vec::new();
     let mut global_tightest: Option<(String, String, f64)> = None;
 
     for pid in provider_order {
@@ -179,9 +181,14 @@ pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after
         quotas.sort_by_key(|q| (q.sort_rank, q.record.label.clone()));
 
         // Highlight the most restrictive window of this provider: the one with
-        // the *lowest remaining* percentage among windows that have a number.
+        // the *lowest remaining* percentage among windows that have a current
+        // real number. A reset window is a placeholder (0% used) until a fresh
+        // reading arrives, so it must never become the headline.
         let mut tightest: Option<(usize, f64)> = None;
         for (i, q) in quotas.iter().enumerate() {
+            if q.record.availability == Availability::Reset {
+                continue;
+            }
             if let (Some(_), Some(remaining)) = (q.record.clamped_used(), q.record.remaining_percent) {
                 if tightest.map(|(_, best)| remaining < best).unwrap_or(true) {
                     tightest = Some((i, remaining));
@@ -210,7 +217,14 @@ pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after
         let tightest_remaining = tightest.map(|(_, r)| r);
         let tightest_label = tightest.map(|(i, _)| quotas[i].record.label.clone());
 
-        let availability_note = if quotas.is_empty() {
+        // Only explain the block when no individual quota carries its own detail;
+        // repeating a generic note next to a specific one contradicts it.
+        let any_detail = quotas
+            .iter()
+            .any(|q| q.record.detail.as_deref().map(|d| !d.trim().is_empty()).unwrap_or(false));
+        let availability_note = if any_detail {
+            None
+        } else if quotas.is_empty() {
             Some("No quota windows recorded yet".to_string())
         } else if !has_provider_reported && quotas.iter().all(|q| !q.record.has_value()) {
             Some("This provider does not report subscription quota to local tools".to_string())
@@ -218,25 +232,46 @@ pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after
             None
         };
 
-        blocks.push(ProviderQuotaBlock {
-            provider_id: pid,
-            provider_name,
-            plan,
-            account_label,
-            quotas,
-            tightest_remaining_percent: tightest_remaining,
-            tightest_label,
-            has_provider_reported_data: has_provider_reported,
-            availability_note,
-        });
+        let order_category = if tightest.is_some() {
+            0u8
+        } else if quotas
+            .iter()
+            .any(|q| q.record.availability == Availability::Reset && q.record.source == QuotaSource::ProviderReported)
+        {
+            1
+        } else {
+            2
+        };
+
+        blocks.push((
+            order_category,
+            ProviderQuotaBlock {
+                provider_id: pid,
+                provider_name,
+                plan,
+                account_label,
+                quotas,
+                tightest_remaining_percent: tightest_remaining,
+                tightest_label,
+                has_provider_reported_data: has_provider_reported,
+                availability_note,
+            },
+        ));
     }
 
-    let any_stale = blocks.iter().flat_map(|b| &b.quotas).any(|q| q.record.availability == Availability::Stale);
-    let any_provider_reported = blocks.iter().any(|b| b.has_provider_reported_data);
+    // `sort_by_key` is stable, so providers within a category keep the order
+    // they were first recorded in.
+    blocks.sort_by_key(|(category, _)| *category);
+
+    let any_stale = blocks
+        .iter()
+        .flat_map(|(_, b)| &b.quotas)
+        .any(|q| q.record.availability == Availability::Stale);
+    let any_provider_reported = blocks.iter().any(|(_, b)| b.has_provider_reported_data);
 
     QuotaOverview {
         generated_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
-        providers: blocks,
+        providers: blocks.into_iter().map(|(_, block)| block).collect(),
         most_restrictive_provider: global_tightest.as_ref().map(|t| t.0.clone()),
         most_restrictive_label: global_tightest.as_ref().map(|t| t.1.clone()),
         most_restrictive_remaining_percent: global_tightest.as_ref().map(|t| t.2),
@@ -260,6 +295,8 @@ pub struct LocalConsumption {
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
     pub reported_cost_usd: f64,
+    /// Requests without a known price, so the UI says so instead of $0.00.
+    pub unpriced_requests: i64,
     /// Always `LocallyEstimated`: this is measured local consumption, not quota.
     pub source: QuotaSource,
     pub note: String,
@@ -279,9 +316,15 @@ pub fn local_consumption(db: &Database, provider_id: &str, now: DateTime<Utc>) -
     let mut out = Vec::new();
     for (wt, label, minutes) in windows {
         let start = now - Duration::minutes(minutes);
+        let (provider_filter, tool_filter) = if provider_id.is_empty() {
+            (None, None)
+        } else {
+            crate::providers::usage_scope(provider_id)
+        };
         let filter = UsageFilter {
             from: Some(start.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            provider_id: if provider_id.is_empty() { None } else { Some(provider_id.to_string()) },
+            provider_id: provider_filter,
+            tool_id: tool_filter,
             ..Default::default()
         };
         let totals = usage_totals(db, &filter)?;
@@ -296,39 +339,12 @@ pub fn local_consumption(db: &Database, provider_id: &str, now: DateTime<Utc>) -
             total_tokens: totals.total_tokens,
             estimated_cost_usd: totals.estimated_cost_usd,
             reported_cost_usd: totals.reported_cost_usd,
+            unpriced_requests: totals.unpriced_requests,
             source: QuotaSource::LocallyEstimated,
             note: "Measured from local usage records — this is consumption, not a subscription quota".into(),
         });
     }
     Ok(out)
-}
-
-/// True when a window type can be attributed to a specific model.
-///
-/// Requirement: where quota cannot be attributed to an individual model, the UI
-/// must show provider-level quota instead. Only model-scoped windows reported
-/// by a provider are treated as model attributable.
-pub fn quota_is_model_attributable(q: &QuotaRecord) -> bool {
-    q.model_id.is_some() && matches!(q.window_type, WindowType::ModelSpecific)
-}
-
-/// Percentage used in the current five-hour block for a provider, when the
-/// provider did **not** report it. Returns `None` unless a validated,
-/// provider-specific calculation exists — which today it does not for
-/// subscription plans, so this deliberately returns `None` and callers show
-/// "not available" instead of a fabricated number.
-pub fn locally_estimated_quota_percent(_provider_id: &str, _window: WindowType) -> Option<f64> {
-    None
-}
-
-/// Human description of a source, used in the UI tooltip and in exports.
-pub fn describe_source(source: QuotaSource) -> &'static str {
-    match source {
-        QuotaSource::ProviderReported => "Reported by the provider",
-        QuotaSource::LocallyEstimated => "Estimated locally from provider-reported limits",
-        QuotaSource::ApiEquivalentCost => "API-equivalent cost estimate (not your subscription bill)",
-        QuotaSource::Unavailable => "Not available from this provider",
-    }
 }
 
 /// Convenience: builds an "unavailable" record so the UI can render an explicit
@@ -526,19 +542,55 @@ mod tests {
     }
 
     #[test]
-    fn locally_estimated_quota_percent_is_never_invented() {
-        assert_eq!(locally_estimated_quota_percent("anthropic", WindowType::FiveHour), None);
-        assert_eq!(locally_estimated_quota_percent("openai-codex", WindowType::Weekly), None);
+    fn reset_windows_are_not_treated_as_headline_remaining() {
+        let records = vec![
+            // Unavailable provider: no numbers, no detail of its own.
+            quota("cursor", "Monthly", WindowType::Monthly, None, None),
+            // Reset window: normalize_observation turns it into 0% used / 100% remaining.
+            quota(
+                "openai-codex",
+                "5-hour limit",
+                WindowType::FiveHour,
+                Some(87.0),
+                Some("2026-12-25T11:00:00Z"),
+            ),
+            // Provider with a real current number.
+            quota("anthropic", "Weekly", WindowType::Weekly, Some(40.0), Some("2026-12-30T16:00:00Z")),
+        ];
+        let ov = build_overview(records, now(), 1800);
+
+        // Real numbers first, then reset-only, then unavailable.
+        let order: Vec<&str> = ov.providers.iter().map(|p| p.provider_id.as_str()).collect();
+        assert_eq!(order, vec!["anthropic", "openai-codex", "cursor"]);
+
+        let reset = ov.providers.iter().find(|p| p.provider_id == "openai-codex").unwrap();
+        assert_eq!(reset.quotas[0].record.availability, Availability::Reset);
+        assert_eq!(reset.tightest_remaining_percent, None);
+        assert!(reset.quotas.iter().all(|q| !q.most_restrictive));
+        // The reset window carries its own detail, so the generic note is suppressed.
+        assert!(reset.availability_note.is_none());
+
+        assert_eq!(ov.most_restrictive_provider.as_deref(), Some("anthropic"));
+        assert_eq!(ov.most_restrictive_remaining_percent, Some(60.0));
+
+        // The unavailable block has no detail of its own: it gets the generic note.
+        let cursor = ov.providers.iter().find(|p| p.provider_id == "cursor").unwrap();
+        assert!(cursor.availability_note.is_some());
     }
 
     #[test]
-    fn model_attribution_requires_model_specific_window() {
-        let mut q = quota("anthropic", "Opus", WindowType::ModelSpecific, Some(10.0), None);
-        assert!(!quota_is_model_attributable(&q), "no model id yet");
-        q.model_id = Some("claude-opus-4-5".into());
-        assert!(quota_is_model_attributable(&q));
-        let provider_level = quota("anthropic", "Weekly", WindowType::Weekly, Some(10.0), None);
-        assert!(!quota_is_model_attributable(&provider_level));
+    fn reset_only_overview_has_no_headline_number() {
+        let records = vec![quota(
+            "openai-codex",
+            "5-hour limit",
+            WindowType::FiveHour,
+            Some(87.0),
+            Some("2026-12-25T11:00:00Z"),
+        )];
+        let ov = build_overview(records, now(), 1800);
+        assert!(ov.most_restrictive_provider.is_none());
+        assert!(ov.most_restrictive_remaining_percent.is_none());
+        assert_eq!(ov.providers[0].tightest_remaining_percent, None);
     }
 
     #[test]

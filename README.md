@@ -18,16 +18,19 @@ nothing is uploaded anywhere.
   by provider, tool, model and date range.
 - **Model directory** — every model you have used, with readable display names,
   families and per-model totals.
-- **OpenCode overview** — separate from the CLI tools: sessions, messages and
-  per-provider/model attribution read from OpenCode's own database.
+- **OpenCode overview** — what is left of each limit, usage per provider and
+  model, and sessions, read from OpenCode's own database.
 - **Analytics** — daily/hourly series, provider and model breakdowns, estimated
   API-equivalent costs (clearly marked as estimates).
 - **Alerts** — configurable threshold/reset/disconnect/stale notifications with
   per-rule cooldown, delivered as Windows toast notifications.
-- **Overlay** — a small non-activating, click-through-capable window pinned to a
-  screen edge, showing live quota for the providers you pick.
+- **Overlay** — a small window above the taskbar that never takes the keyboard
+  focus and shows what is left of each limit, for the providers you pick.
 - **Tray** — open the dashboard, toggle the overlay, refresh now, start-with-Windows,
   and quit.
+
+It is a native app without a browser engine: about 10 MB of memory in the tray,
+and about 15 MB with the dashboard open.
 
 ## Honesty rules (the core design constraint)
 
@@ -49,9 +52,9 @@ logs, exports or the database (only a `secret_ref` lookup key is stored).
 
 | Provider | Data source | Quota |
 | --- | --- | --- |
-| Claude Code | `~/.claude/projects/**/*.jsonl` transcripts + statusline bridge | Via bridge file (set up from Settings → Providers) |
+| Claude Code | `~/.claude/projects/**/*.jsonl` transcripts + statusline bridge | From Claude replies in OpenCode, or via bridge file (Providers → Claude Code → Details) |
 | Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` (`token_count` events) | Provider-reported (primary/secondary windows) |
-| OpenCode | `opencode.db` (schema v2/v1) with legacy `storage/` fallback | Not reported — usage only |
+| OpenCode | `opencode.db` (schema v2/v1) with legacy `storage/` fallback | Limits of the providers used; for free models only once the limit is reached |
 | OpenRouter | REST (`/api/v1/keys`, `/api/v1/credits`) with your key | Provider-reported (limits/credits) |
 | OpenAI API | Usage + Costs API (admin key) | Rate limits where reported |
 | Cursor | Local usage events/spend records | Plan spend, requires configuration |
@@ -64,29 +67,32 @@ tells you when a provider's data has gone stale.
 
 ## Building
 
-Requirements: Node 20+, Rust 1.85+, and on Windows the MSVC toolchain plus
-WebView2 (pre-installed on Windows 11).
+Requirements: Windows and Rust 1.95 or newer.
 
-```bash
-npm install
-npm run build        # typecheck + vite build (frontend)
-cargo test -p aim-core
-cargo build -p ai-usage-monitor   # desktop shell (Windows; see BUILDING.md for cross-compiling)
+```powershell
+cargo test --workspace
+cargo build --release -p ai-usage-monitor
 ```
 
-See [BUILDING.md](docs/BUILDING.md) for the full build, the Windows cross-compile
-toolchain and the NSIS installer.
+See [BUILDING.md](docs/BUILDING.md) for the installer, the CLI and testing with
+separate data.
 
 ## Repository layout
 
 ```
-crates/aim-core/      # platform-neutral Rust core (providers, engine, storage, quota, pricing)
-crates/aim-cli/       # small CLI over the core for development and debugging
-src-tauri/            # Tauri 2 desktop shell (windows, tray, watcher, IPC commands)
-src/                  # React + TypeScript frontend (Vite, Tailwind v4, recharts)
-docs/                 # architecture, provider notes, building, privacy
+crates/aim-core/   # providers, engine, storage, limits, prices; no interface
+crates/aim-app/    # Windows app: interface (ui/*.slint), overlay, tray, installer
+crates/aim-cli/    # small command line tool over the core
+docs/              # providers, building, privacy
 ```
+
+## Author
+
+Created by Prajwal Patil.
 
 ## License
 
-MIT.
+MIT. © 2026 Prajwal Patil.
+
+The interface is made with [Slint](https://slint.dev), used under its
+royalty-free license.

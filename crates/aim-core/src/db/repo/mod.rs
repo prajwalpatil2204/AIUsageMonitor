@@ -1,7 +1,7 @@
 //! Write-side repository: everything that persists collected data.
 //!
 //! Rules enforced here:
-//! * `INSERT ... ON CONFLICT DO NOTHING` on stable dedupe keys ⇒ re-reading a
+//! * `INSERT ... ON CONFLICT DO NOTHING` on stable dedupe keys â‡’ re-reading a
 //!   source file never creates duplicate usage records.
 //! * Model identifiers are stored exactly as reported, keyed by
 //!   `provider_id|model_id`; new models are registered automatically the first
@@ -14,7 +14,7 @@ pub mod queries;
 use crate::db::Database;
 use crate::error::Result;
 use crate::types::*;
-use crate::util_time::now_utc;
+use crate::util_time::{now_utc, parse_ts};
 use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 
@@ -59,10 +59,8 @@ pub struct ResetEvent {
 #[derive(Debug, Clone, Default)]
 pub struct PersistOutcome {
     pub usage_added: usize,
-    pub usage_seen: usize,
     pub quotas_added: usize,
     pub sessions_added: usize,
-    pub models_added: usize,
     pub resets: Vec<ResetEvent>,
 }
 
@@ -76,6 +74,19 @@ pub fn ensure_provider(db: &Database, id: &str, display_name: &str, kind: &str) 
         "INSERT INTO providers(id, display_name, kind, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?4)
          ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.updated_at",
+        params![id, display_name, kind, now],
+    )?;
+    Ok(())
+}
+
+/// Inserts a provider row only when it does not exist yet. Never overwrites the
+/// display name seeded by an integration adapter.
+pub fn ensure_provider_insert_only(db: &Database, id: &str, display_name: &str, kind: &str) -> Result<()> {
+    let now = now_utc();
+    db.connection().execute(
+        "INSERT INTO providers(id, display_name, kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)
+         ON CONFLICT(id) DO NOTHING",
         params![id, display_name, kind, now],
     )?;
     Ok(())
@@ -151,54 +162,25 @@ pub fn upsert_account(
 // Usage
 // ---------------------------------------------------------------------------
 
-/// Inserts one usage record. Duplicate dedupe keys are merged (a later read of
-/// the same request may carry more complete numbers) instead of duplicated.
-pub fn insert_usage_record(db: &Database, rec: &UsageRecord) -> Result<()> {
-    upsert_usage_record(db, rec).map(|_| ())
-}
-
-/// Inserts a usage record and reports whether it was genuinely new.
-///
-/// Implementation detail: the dedupe key is looked up first so the caller gets
-/// a precise "new vs. already known" answer, which drives the `records_added`
-/// counter in `sync_history` and guarantees no duplicate rows.
+/// Inserts a usage record and reports whether it was genuinely new. A later read
+/// of a known request may carry more complete numbers; those are merged into the
+/// stored row instead of duplicating it.
 pub fn insert_usage_record_counted(db: &Database, rec: &UsageRecord) -> Result<bool> {
-    upsert_usage_record(db, rec)
-}
-
-/// Shared upsert. Returns `true` when the record was newly inserted.
-///
-/// The daily rollup is only bumped for genuinely new rows — `INSERT … ON
-/// CONFLICT DO UPDATE` reports `changes() == 1` even when it merely updated,
-/// which would otherwise count the same request twice. When an update enriches
-/// an existing row (MAX/COALESCE semantics), only the token/cost *deltas* are
-/// applied to the rollup, never an extra request.
-fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
     let key = model_key(rec.provider_id.as_str(), &rec.model_id);
     ensure_model(db, rec.provider_id.as_str(), &rec.model_id, &rec.model_display_name, Some(&rec.timestamp))?;
 
-    let old: Option<(i64, i64, i64, i64, i64, Option<f64>, Option<f64>)> = db
-        .connection()
-        .query_row(
-            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, reported_cost_usd, estimated_cost_usd
-             FROM usage_records WHERE dedupe_key = ?1",
-            [&rec.dedupe_key],
-            |r| {
-                Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
-                ))
-            },
-        )
-        .optional()?;
-
-    if old.is_none() {
+    let known: bool = db.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM usage_records WHERE dedupe_key = ?1)",
+        [&rec.dedupe_key],
+        |r| r.get(0),
+    )?;
+    if !known {
         db.connection().execute(
             "INSERT INTO usage_records(
                 dedupe_key, tool_id, provider_id, model_id, model_key, session_id, request_id, project, ts,
                 input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                reported_cost_usd, estimated_cost_usd, cost_source, collected_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+                reported_cost_usd, estimated_cost_usd, cost_source, collected_at, via_tool_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(dedupe_key) DO NOTHING",
             params![
                 rec.dedupe_key,
@@ -219,14 +201,12 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
                 rec.estimated_cost_usd,
                 rec.cost_source.as_str(),
                 now_utc(),
+                rec.via_tool_id.as_ref().map(|t| t.as_str()),
             ],
         )?;
-        refresh_rollup_for(db, rec)?;
         return Ok(true);
     }
 
-    // Known key: enrich the row, then push the delta into the rollup.
-    let (o_in, o_out, o_cr, o_cw, o_re, o_rep, o_est) = old.unwrap();
     db.connection().execute(
         "UPDATE usage_records SET
             input_tokens = MAX(input_tokens, ?1),
@@ -236,7 +216,8 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
             reasoning_tokens = MAX(reasoning_tokens, ?5),
             reported_cost_usd = COALESCE(?6, reported_cost_usd),
             estimated_cost_usd = COALESCE(?7, estimated_cost_usd),
-            collected_at = ?8
+            collected_at = ?8,
+            via_tool_id = COALESCE(?10, via_tool_id)
          WHERE dedupe_key = ?9",
         params![
             rec.tokens.input,
@@ -248,138 +229,24 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
             rec.estimated_cost_usd,
             now_utc(),
             rec.dedupe_key,
+            rec.via_tool_id.as_ref().map(|t| t.as_str()),
         ],
-    )?;
-    let new: (i64, i64, i64, i64, i64, Option<f64>, Option<f64>) = db
-        .connection()
-        .query_row(
-            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, reported_cost_usd, estimated_cost_usd
-             FROM usage_records WHERE dedupe_key = ?1",
-            [&rec.dedupe_key],
-            |r| {
-                Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
-                ))
-            },
-        )?;
-    bump_rollup(
-        db,
-        rec,
-        0,
-        new.0 - o_in,
-        new.1 - o_out,
-        new.2 - o_cr,
-        new.3 - o_cw,
-        new.4 - o_re,
-        new.5.unwrap_or(0.0) - o_rep.unwrap_or(0.0),
-        new.6.unwrap_or(0.0) - o_est.unwrap_or(0.0),
     )?;
     Ok(false)
-}
-
-fn bump_rollup(
-    db: &Database,
-    rec: &UsageRecord,
-    requests: i64,
-    d_input: i64,
-    d_output: i64,
-    d_cache_read: i64,
-    d_cache_write: i64,
-    d_reasoning: i64,
-    d_reported: f64,
-    d_estimated: f64,
-) -> Result<()> {
-    let day = match crate::util_time::day_key(&rec.timestamp) {
-        Some(d) => d,
-        None => return Ok(()),
-    };
-    if requests == 0
-        && d_input == 0
-        && d_output == 0
-        && d_cache_read == 0
-        && d_cache_write == 0
-        && d_reasoning == 0
-        && d_reported == 0.0
-        && d_estimated == 0.0
-    {
-        return Ok(());
-    }
-    db.connection().execute(
-        "INSERT INTO daily_rollups(day, tool_id, provider_id, model_id, requests,
-             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-             reported_cost_usd, estimated_cost_usd, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-         ON CONFLICT(day, tool_id, provider_id, model_id) DO UPDATE SET
-            requests = requests + excluded.requests,
-            input_tokens = input_tokens + excluded.input_tokens,
-            output_tokens = output_tokens + excluded.output_tokens,
-            cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-            cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
-            reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
-            reported_cost_usd = reported_cost_usd + excluded.reported_cost_usd,
-            estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
-            updated_at = excluded.updated_at",
-        params![
-            day,
-            rec.tool_id.as_str(),
-            rec.provider_id.as_str(),
-            rec.model_id,
-            requests,
-            d_input,
-            d_output,
-            d_cache_read,
-            d_cache_write,
-            d_reasoning,
-            d_reported,
-            d_estimated,
-            now_utc(),
-        ],
-    )?;
-    Ok(())
-}
-
-fn refresh_rollup_for(db: &Database, rec: &UsageRecord) -> Result<()> {
-    bump_rollup(
-        db,
-        rec,
-        1,
-        rec.tokens.input,
-        rec.tokens.output,
-        rec.tokens.cache_read,
-        rec.tokens.cache_write,
-        rec.tokens.reasoning,
-        rec.reported_cost_usd.unwrap_or(0.0),
-        rec.estimated_cost_usd.unwrap_or(0.0),
-    )
-}
-
-/// Rebuilds `daily_rollups` from scratch (used after imports or restores).
-pub fn rebuild_daily_rollups(db: &Database) -> Result<usize> {
-    let tx = db.connection().unchecked_transaction()?;
-    tx.execute("DELETE FROM daily_rollups", [])?;
-    let n = tx.execute(
-        "INSERT INTO daily_rollups(day, tool_id, provider_id, model_id, requests,
-             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-             reported_cost_usd, estimated_cost_usd, updated_at)
-         SELECT substr(ts, 1, 10) AS day, tool_id, provider_id, model_id, COUNT(*),
-                SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                SUM(reasoning_tokens), SUM(IFNULL(reported_cost_usd, 0)), SUM(IFNULL(estimated_cost_usd, 0)), ?1
-         FROM usage_records GROUP BY day, tool_id, provider_id, model_id",
-        [now_utc()],
-    )?;
-    tx.commit()?;
-    Ok(n)
 }
 
 pub fn upsert_session(db: &Database, s: &UsageSession) -> Result<bool> {
     let key = session_key(s.tool_id.as_str(), &s.session_id);
     let now = now_utc();
-    let models_json = serde_json::to_string(&s.models)?;
     let existing: Option<String> = db
         .connection()
-        .query_row("SELECT id FROM usage_sessions WHERE id = ?1", [&key], |r| r.get(0))
+        .query_row("SELECT models_json FROM usage_sessions WHERE id = ?1", [&key], |r| r.get(0))
         .optional()?;
+    let merged_models = match &existing {
+        Some(existing_json) => merge_session_models(existing_json, &s.models),
+        None => s.models.clone(),
+    };
+    let models_json = serde_json::to_string(&merged_models)?;
     db.connection().execute(
         "INSERT INTO usage_sessions(id, session_id, tool_id, provider_id, project, title, started_at, last_activity_at, models_json, created_at, updated_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
@@ -410,6 +277,33 @@ pub fn merge_session_models(existing_json: &str, new_models: &[String]) -> Vec<S
 // Quota
 // ---------------------------------------------------------------------------
 
+/// True when a newer reading of the same window is already stored. Tools move
+/// and rewrite old session files, so an old limit can be read again later.
+pub fn newer_reading_exists(db: &Database, q: &QuotaRecord) -> Result<bool> {
+    let Some(read_at) = q.observed_at.as_deref().and_then(parse_ts) else { return Ok(false) };
+    let wkey = window_key(
+        q.provider_id.as_str(),
+        q.tool_id.as_ref().map(|t| t.as_str()),
+        q.model_id.as_deref(),
+        q.window_type,
+        &q.label,
+    );
+    let stored: Option<String> = db
+        .connection()
+        .query_row(
+            "SELECT observed_at FROM quota_snapshots
+             WHERE window_id = ?1 AND observed_at IS NOT NULL ORDER BY collected_at DESC, id DESC LIMIT 1",
+            [&wkey],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // A stored time in the future comes from a wrong clock and proves nothing.
+    let now = parse_ts(&q.collected_at);
+    Ok(stored
+        .and_then(|s| parse_ts(&s))
+        .is_some_and(|stored| stored > read_at && now.is_none_or(|now| stored <= now)))
+}
+
 /// Persists one quota observation, creating/updating its window and recording a
 /// reset event when the window rolled over.
 pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Option<ResetEvent>)> {
@@ -422,14 +316,49 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
         &q.label,
     );
 
-    let previous: Option<(Option<String>, Option<f64>)> = db
+    let freshness = match q.freshness {
+        DataFreshness::Fresh => "fresh",
+        DataFreshness::Stale => "stale",
+        DataFreshness::Unknown => "unknown",
+    };
+
+    // Latest stored observation of this window. The tuple carries every
+    // compared column plus `id`, so an unchanged reading can refresh the
+    // existing row instead of appending a duplicate snapshot.
+    type LatestSnapshot = (
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let latest: Option<LatestSnapshot> = db
         .connection()
         .query_row(
-            "SELECT resets_at, used_percent FROM quota_snapshots WHERE window_id = ?1 ORDER BY collected_at DESC, id DESC LIMIT 1",
+            "SELECT id, used_percent, remaining_percent, resets_at, observed_at, source, availability, plan, detail
+             FROM quota_snapshots WHERE window_id = ?1 ORDER BY collected_at DESC, id DESC LIMIT 1",
             [&wkey],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
         )
         .optional()?;
+    let previous: Option<(Option<String>, Option<f64>)> =
+        latest.as_ref().map(|s| (s.3.clone(), s.1));
 
     db.connection().execute(
         "INSERT INTO quota_windows(id, provider_id, account_id, tool_id, model_key, label, window_type, window_minutes, created_at, updated_at)
@@ -452,6 +381,24 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
         ],
     )?;
 
+    if let Some((id, used, remaining, resets_at, observed_at, source, availability, plan, detail)) = latest {
+        let identical = used == q.used_percent
+            && remaining == q.remaining_percent
+            && resets_at.as_deref() == q.resets_at.as_deref()
+            && observed_at.as_deref() == q.observed_at.as_deref()
+            && source == q.source.as_str()
+            && availability == q.availability.as_str()
+            && plan.as_deref() == q.plan.as_deref()
+            && detail.as_deref() == q.detail.as_deref();
+        if identical {
+            db.connection().execute(
+                "UPDATE quota_snapshots SET collected_at = ?2, freshness = ?3 WHERE id = ?1",
+                params![id, q.collected_at, freshness],
+            )?;
+            return Ok((false, None));
+        }
+    }
+
     let reset_event = detect_reset(&wkey, q, &previous);
 
     db.connection().execute(
@@ -468,11 +415,7 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
             q.collected_at,
             q.source.as_str(),
             q.availability.as_str(),
-            match q.freshness {
-                DataFreshness::Fresh => "fresh",
-                DataFreshness::Stale => "stale",
-                DataFreshness::Unknown => "unknown",
-            },
+            freshness,
             q.plan,
             q.detail
         ],
@@ -490,23 +433,27 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
 }
 
 /// Reset detection rules (kept pure for unit testing):
-/// * the reset timestamp moved forward, or
+/// * the previous reset time has passed and the provider now names a later one, or
 /// * usage dropped by a meaningful margin (a rolled-over window restarts near 0).
+///
+/// A reset time that merely shifts while the window is still running (providers
+/// report it with a few seconds of jitter) is not a reset.
 pub fn detect_reset(
     window_id: &str,
     q: &QuotaRecord,
     previous: &Option<(Option<String>, Option<f64>)>,
 ) -> Option<ResetEvent> {
     let (prev_resets_at, prev_used) = previous.as_ref()?;
-    let resets_moved = match (prev_resets_at, &q.resets_at) {
-        (Some(a), Some(b)) => a != b && !a.is_empty() && !b.is_empty(),
+    let read_at = parse_ts(q.observed_at.as_deref().unwrap_or(&q.collected_at));
+    let rolled_over = match (prev_resets_at.as_deref().and_then(parse_ts), q.resets_at.as_deref().and_then(parse_ts), read_at) {
+        (Some(before), Some(after), Some(read_at)) => after > before && read_at >= before,
         _ => false,
     };
     let usage_dropped = match (prev_used, q.used_percent) {
         (Some(before), Some(after)) => *before >= 1.0 && after + 1.0 < *before,
         _ => false,
     };
-    if !resets_moved && !usage_dropped {
+    if !rolled_over && !usage_dropped {
         return None;
     }
     Some(ResetEvent {
@@ -592,26 +539,32 @@ pub fn set_integration_config(db: &Database, provider_id: &str, config_json: &st
     Ok(())
 }
 
-pub fn start_sync(db: &Database, provider_id: &str, trigger: &str) -> Result<i64> {
-    db.connection().execute(
-        "INSERT INTO sync_history(provider_id, trigger, started_at) VALUES (?1, ?2, ?3)",
-        params![provider_id, trigger, now_utc()],
-    )?;
-    Ok(db.connection().last_insert_rowid())
-}
-
-pub fn finish_sync(
+/// Records one collection run of a provider. The caller leaves out runs that
+/// neither added anything nor failed.
+pub fn record_sync(
     db: &Database,
-    sync_id: i64,
-    ok: bool,
+    provider_id: &str,
+    trigger: &str,
+    started_at: &str,
+    duration_ms: i64,
     records_added: usize,
     quotas_added: usize,
-    duration_ms: i64,
     error: Option<&str>,
 ) -> Result<()> {
     db.connection().execute(
-        "UPDATE sync_history SET finished_at = ?2, ok = ?3, records_added = ?4, quotas_added = ?5, duration_ms = ?6, error = ?7 WHERE id = ?1",
-        params![sync_id, now_utc(), ok as i64, records_added as i64, quotas_added as i64, duration_ms, error],
+        "INSERT INTO sync_history(provider_id, trigger, started_at, finished_at, ok, records_added, quotas_added, duration_ms, error)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            provider_id,
+            trigger,
+            started_at,
+            now_utc(),
+            error.is_none(),
+            records_added as i64,
+            quotas_added as i64,
+            duration_ms,
+            error
+        ],
     )?;
     Ok(())
 }
@@ -717,6 +670,7 @@ mod tests {
             tokens: TokenCounts { input: 100, output: 20, cache_read: 5, cache_write: 1, reasoning: 0 },
             reported_cost_usd: None,
             estimated_cost_usd: Some(0.01),
+            via_tool_id: None,
             cost_source: QuotaSource::ApiEquivalentCost,
         }
     }
@@ -730,12 +684,6 @@ mod tests {
         assert!(!insert_usage_record_counted(&db, &r).unwrap());
         let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM usage_records", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
-        // rollup counted exactly one request
-        let requests: i64 = db
-            .connection()
-            .query_row("SELECT requests FROM daily_rollups WHERE day = '2026-12-25'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(requests, 1);
     }
 
     #[test]
@@ -755,6 +703,37 @@ mod tests {
         assert_eq!(merged, vec!["claude-opus-4".to_string(), "gpt-5".to_string()]);
         let merged = merge_session_models("not json", &["x".into()]);
         assert_eq!(merged, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn session_models_merge_across_upserts() {
+        let db = Database::open_in_memory().unwrap();
+        let first = UsageSession {
+            session_id: "s1".into(),
+            tool_id: ToolId::new("claude-code"),
+            provider_id: ProviderId::new("anthropic"),
+            project: None,
+            title: None,
+            started_at: Some("2026-12-25T10:00:00Z".into()),
+            last_activity_at: Some("2026-12-25T10:00:00Z".into()),
+            models: vec!["claude-opus-4-5".into()],
+        };
+        assert!(upsert_session(&db, &first).unwrap());
+        let second = UsageSession {
+            models: vec!["claude-sonnet-4-5".into()],
+            ..first.clone()
+        };
+        assert!(!upsert_session(&db, &second).unwrap());
+        let json: String = db
+            .connection()
+            .query_row(
+                "SELECT models_json FROM usage_sessions WHERE id = ?1",
+                [session_key("claude-code", "s1")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let models: Vec<String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(models, vec!["claude-opus-4-5".to_string(), "claude-sonnet-4-5".to_string()]);
     }
 
     #[test]
@@ -787,9 +766,15 @@ mod tests {
         // same window, slightly higher usage -> no reset
         let prev = Some((Some("2026-12-25T15:00:00Z".to_string()), Some(2.0)));
         assert!(detect_reset("w", &q, &prev).is_none());
-        // reset timestamp moved -> reset
-        q.resets_at = Some("2026-12-25T20:00:00Z".into());
+        // the reported reset time shifts while the window is running -> no reset
+        q.resets_at = Some("2026-12-25T14:59:35Z".into());
         let prev = Some((Some("2026-12-25T15:00:00Z".to_string()), Some(2.0)));
+        assert!(detect_reset("w", &q, &prev).is_none());
+        q.resets_at = Some("2026-12-25T15:00:20Z".into());
+        assert!(detect_reset("w", &q, &prev).is_none());
+        // the old reset time has passed and a later one is reported -> reset
+        q.resets_at = Some("2026-12-25T20:00:00Z".into());
+        q.observed_at = Some("2026-12-25T15:10:00Z".into());
         assert!(detect_reset("w", &q, &prev).is_some());
     }
 
@@ -829,6 +814,69 @@ mod tests {
         assert_eq!(resets, 1);
         let snaps: i64 = db.connection().query_row("SELECT COUNT(*) FROM quota_snapshots", [], |r| r.get(0)).unwrap();
         assert_eq!(snaps, 2, "quota history is append-only");
+    }
+
+    #[test]
+    fn ensure_provider_insert_only_never_renames_existing_provider() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_provider(&db, "anthropic", "Claude Code", "subscription").unwrap();
+        ensure_provider_insert_only(&db, "anthropic", "Anthropic", "api").unwrap();
+        let name: String = db
+            .connection()
+            .query_row("SELECT display_name FROM providers WHERE id = 'anthropic'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "Claude Code", "existing provider name is kept");
+        ensure_provider_insert_only(&db, "openai", "OpenAI", "api").unwrap();
+        let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 2, "missing provider row is still inserted");
+    }
+
+    #[test]
+    fn identical_quota_snapshot_updates_in_place() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_provider(&db, "openai-codex", "OpenAI Codex", "subscription").unwrap();
+        let mut q = QuotaRecord {
+            provider_id: ProviderId::new("openai-codex"),
+            provider_name: "OpenAI Codex".into(),
+            account_id: None,
+            plan: Some("plus".into()),
+            tool_id: Some(ToolId::new("codex-cli")),
+            model_id: None,
+            label: "5-hour limit".into(),
+            window_type: WindowType::FiveHour,
+            window_minutes: Some(300),
+            used_percent: Some(42.0),
+            remaining_percent: Some(58.0),
+            resets_at: Some("2026-12-25T15:00:00Z".into()),
+            collected_at: "2026-12-25T10:00:00Z".into(),
+            observed_at: Some("2026-12-25T10:00:00Z".into()),
+            source: QuotaSource::ProviderReported,
+            availability: Availability::Available,
+            freshness: DataFreshness::Fresh,
+            detail: None,
+        };
+        assert!(insert_quota_snapshot(&db, &q).unwrap().0);
+        // Same observation collected later: refresh in place, no new row.
+        q.collected_at = "2026-12-25T10:05:00Z".into();
+        q.freshness = DataFreshness::Stale;
+        let (inserted, reset) = insert_quota_snapshot(&db, &q).unwrap();
+        assert!(!inserted, "identical observation is not appended");
+        assert!(reset.is_none());
+        let snaps: i64 = db.connection().query_row("SELECT COUNT(*) FROM quota_snapshots", [], |r| r.get(0)).unwrap();
+        assert_eq!(snaps, 1);
+        let (collected_at, freshness): (String, String) = db
+            .connection()
+            .query_row("SELECT collected_at, freshness FROM quota_snapshots", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(collected_at, "2026-12-25T10:05:00Z");
+        assert_eq!(freshness, "stale");
+        // A changed detail is a new observation and gets its own row.
+        q.detail = Some("awaiting a new reading".into());
+        assert!(insert_quota_snapshot(&db, &q).unwrap().0);
+        let snaps: i64 = db.connection().query_row("SELECT COUNT(*) FROM quota_snapshots", [], |r| r.get(0)).unwrap();
+        assert_eq!(snaps, 2);
     }
 
     #[test]

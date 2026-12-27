@@ -292,7 +292,8 @@ fn cmd_models(db: &Database) -> i32 {
 
 fn cmd_opencode(db: &Database, args: &[String]) -> i32 {
     let days: i64 = arg_value(args, "--days").and_then(|d| d.parse().ok()).unwrap_or(30);
-    match usage::opencode_overview(db, days) {
+    let stale_after_secs = aim_core::settings::AppSettings::load(db).stale_after_secs;
+    match usage::opencode_overview(db, days, stale_after_secs) {
         Ok(ov) => {
             println!("OpenCode usage — overall");
             println!(
@@ -318,12 +319,12 @@ fn cmd_opencode(db: &Database, args: &[String]) -> i32 {
                 println!("  {} ({}): {}", s.session_id, s.project.clone().unwrap_or_else(|| "-".into()), s.models.join(" → "));
             }
             println!("\n{}", ov.quota_note);
-            for q in &ov.provider_quotas {
+            for q in ov.provider_quotas.iter().flat_map(|b| &b.quotas) {
                 println!(
                     "  [{}] {} — {}",
-                    q.provider_name,
-                    q.label,
-                    q.clamped_used().map(|u| format!("{u:.1}% used")).unwrap_or_else(|| "n/a".into())
+                    q.record.provider_name,
+                    q.record.label,
+                    q.record.clamped_used().map(|u| format!("{u:.1}% used")).unwrap_or_else(|| "n/a".into())
                 );
             }
             0

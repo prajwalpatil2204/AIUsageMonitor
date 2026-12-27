@@ -61,27 +61,30 @@ pub fn threshold_notifications(
         let provider = q.provider_id.as_str();
         let name = provider_name(provider);
         let period = window_period_key(q);
-        for threshold in &settings.thresholds {
-            if used + f64::EPSILON >= *threshold {
-                out.push(PendingNotification {
-                    dedupe_key: format!("{provider}|{}|threshold|{}|{}", q.label, threshold_key(*threshold), period),
-                    provider_id: Some(provider.to_string()),
-                    kind: AlertKind::Threshold,
-                    threshold: Some(*threshold),
-                    title: format!("{name}: {}% of {} used", used.round(), q.label),
-                    body: format!(
-                        "{} of your {} is used ({}% remaining){}.",
-                        q.label,
-                        name,
-                        (100.0 - used).round(),
-                        q.resets_at
-                            .as_deref()
-                            .and_then(|r| crate::util_time::parse_ts(r))
-                            .map(|t| format!(", resets {}", t.format("%Y-%m-%d %H:%M UTC")))
-                            .unwrap_or_default()
-                    ),
-                });
-            }
+        // Only the highest crossed threshold: a jump from 0% to 100% is one
+        // alert, not one per configured threshold.
+        let crossed = settings
+            .thresholds
+            .iter()
+            .filter(|threshold| used + f64::EPSILON >= **threshold)
+            .max_by(|a, b| a.total_cmp(b));
+        if let Some(threshold) = crossed {
+            out.push(PendingNotification {
+                dedupe_key: format!("{provider}|{}|threshold|{}|{}", q.label, threshold_key(*threshold), period),
+                provider_id: Some(provider.to_string()),
+                kind: AlertKind::Threshold,
+                threshold: Some(*threshold),
+                title: format!("{name}: {} {}% used", q.label, used.round()),
+                body: format!(
+                    "{}% left{}.",
+                    (100.0 - used).round(),
+                    q.resets_at
+                        .as_deref()
+                        .and_then(crate::util_time::parse_ts)
+                        .map(|t| format!(", resets on {}", t.with_timezone(&chrono::Local).format("%-d %b at %-I:%M %p")))
+                        .unwrap_or_default()
+                ),
+            });
         }
     }
     out
@@ -238,13 +241,14 @@ mod tests {
     }
 
     #[test]
-    fn fires_all_crossed_thresholds() {
+    fn one_alert_for_the_highest_crossed_threshold() {
         let settings = NotificationSettings::default();
         let q = vec![quota("anthropic", "5-hour limit", 80.0, Some("2026-12-25T14:00:00Z"))];
         let n = threshold_notifications(&q, &settings, &names());
         let thresholds: Vec<f64> = n.iter().filter_map(|x| x.threshold).collect();
-        assert_eq!(thresholds, vec![50.0, 75.0]);
-        assert!(n[0].title.contains("Anthropic"));
+        assert_eq!(thresholds, vec![75.0]);
+        assert_eq!(n[0].title, "Anthropic: 5-hour limit 80% used");
+        assert!(n[0].body.starts_with("20% left, resets on "), "body was: {}", n[0].body);
     }
 
     #[test]

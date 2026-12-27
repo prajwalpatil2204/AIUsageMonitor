@@ -36,10 +36,10 @@ use crate::db::Database;
 use crate::error::{AimError, Result};
 use crate::providers::common::fsutil::{collect_files, WalkLimits};
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
-use crate::quota::unavailable_quota;
+use crate::quota::{provider_reported_quota, unavailable_quota};
 use crate::types::*;
 use crate::util_time::{from_unix_millis, now_utc};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,8 +64,9 @@ impl ProviderAdapter for OpenCodeAdapter {
     fn description(&self) -> &'static str {
         "Reads OpenCode's local database (or legacy JSON storage). Every assistant message is \
          attributed to the provider and model OpenCode actually used — OpenCode requests are never \
-         merged into a single provider or model. OpenCode itself exposes no subscription quota; \
-         quota for the underlying providers is tracked by those providers' own integrations."
+         merged into a single provider or model. Claude requests made through OpenCode are included \
+         here and under Claude Code. For its free models OpenCode only reports when the limit is \
+         reached and when it resets, not how much is left."
     }
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
@@ -96,12 +97,19 @@ pub struct OpenCodeMessage {
     pub reported_cost_usd: Option<f64>,
 }
 
+/// Provider id OpenCode records for requests it routed through Claude Code.
+/// Those same requests are written to `~/.claude/projects` and collected by the
+/// Claude Code integration with exact model ids, so recording them here too
+/// would double count them while the Claude collector is enabled. That collector
+/// marks them with `via_tool_id`, which is how they appear under OpenCode.
+const CLAUDE_AGENT_PROVIDER: &str = "claude-agent";
+
 /// Normalises an OpenCode provider id into our canonical, lowercase form while
 /// never inventing a provider. Unknown ids are kept verbatim (lowercased).
 pub fn normalize_provider_id(raw: &str) -> String {
     let trimmed = raw.trim().to_lowercase();
     let mapped = match trimmed.as_str() {
-        "claude" | "anthropic" | "claude-code" => "anthropic",
+        "claude" | "anthropic" | "claude-code" | "claude-agent" => "anthropic",
         "openai" | "openai-codex" | "codex" => "openai",
         "open-router" | "openrouter" => "openrouter",
         "gemini" | "google" | "google-vertex" | "vertex" => "google",
@@ -126,7 +134,13 @@ pub fn parse_message_data(data: &Value, message_id: &str, session_id: &str, time
     if !is_assistant {
         return None;
     }
+    parse_assistant_payload(data, message_id, session_id, time_created_ms)
+}
 
+/// Parses an assistant message payload whose role is already known (for example
+/// a row from `session_message`, where the role lives in the `type` column and
+/// `data` carries neither `role` nor `type`).
+fn parse_assistant_payload(data: &Value, message_id: &str, session_id: &str, time_created_ms: Option<i64>) -> Option<OpenCodeMessage> {
     // model identification — never derived from the provider name
     let (model_id, provider_id, variant) = extract_model(data)?;
     if model_id.trim().is_empty() {
@@ -211,11 +225,11 @@ fn extract_model(data: &Value) -> Option<(String, String, Option<String>)> {
 
 /// Token extraction.
 ///
-/// OpenCode's `input` count includes the tokens served from the provider's
-/// prompt cache, so the fresh (uncached) input is `input - cache.read`; storing
-/// both without this correction would double-count cached tokens in cost
-/// estimates. `reasoning` is reported separately and is billed as output by the
-/// providers that expose it, so it is stored but **not** added to `output`.
+/// OpenCode's token counts are additive (`total = input + output + reasoning +
+/// cache.read + cache.write`), so `input` already excludes cache reads and is
+/// stored unchanged. `reasoning` is not part of `output` in OpenCode's numbers,
+/// but [`TokenCounts::reasoning`] is documented as a subset of `output`, so it
+/// is folded into `output` and also reported as `reasoning`.
 fn extract_tokens(data: &Value) -> TokenCounts {
     let Some(tokens) = data.get("tokens") else {
         return TokenCounts::default();
@@ -230,13 +244,20 @@ fn extract_tokens(data: &Value) -> TokenCounts {
         .map(|c| get_i64(c, "write"))
         .unwrap_or_else(|| get_i64(tokens, "cache_write"));
     let raw_input = get_i64(tokens, "input");
+    let output = get_i64(tokens, "output");
+    let reasoning = get_i64(tokens, "reasoning");
     TokenCounts {
-        input: (raw_input - cache_read).max(0),
-        output: get_i64(tokens, "output"),
+        input: raw_input,
+        output: output + reasoning,
         cache_read,
         cache_write,
-        reasoning: get_i64(tokens, "reasoning"),
+        reasoning,
     }
+}
+
+/// Raw provider id declared by a payload (before canonical normalisation).
+fn raw_provider_id(data: &Value) -> String {
+    extract_model(data).map(|(_, provider, _)| provider).unwrap_or_default()
 }
 
 /// Finds the OpenCode database / storage locations to read.
@@ -303,7 +324,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             DISPLAY_NAME,
             TOOL_ID,
             sources,
-            "No OpenCode data found (looked for opencode.db in the OpenCode data directory). Run OpenCode once, or set a custom directory in Settings → Providers.",
+            "No OpenCode data found (looked for opencode.db in the OpenCode data directory). Run OpenCode once, or set a custom directory on the Providers page.",
             caps,
         );
     }
@@ -324,10 +345,11 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
 
     if let Some(path) = &db_path {
         match read_database(path, ctx) {
-            Ok((msgs, meta, note)) => {
+            Ok((msgs, meta, note, cursor)) => {
                 messages.extend(msgs);
                 session_meta.extend(meta);
                 read_notes.push(note);
+                result.cursors.push(cursor);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "opencode database read failed");
@@ -429,6 +451,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             // request read from two sources can never be stored twice.
             dedupe_key: format!("opencode:{}", m.message_id),
             tool_id: ToolId::new(TOOL_ID),
+            via_tool_id: None,
             provider_id: ProviderId::new(&m.provider_id),
             model_id: m.model_id.clone(),
             model_display_name: model_display,
@@ -452,24 +475,12 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
     let mut seen_providers: Vec<String> = result.usage.iter().map(|u| u.provider_id.as_str().to_string()).collect();
     seen_providers.sort();
     seen_providers.dedup();
-    result.account_label = if seen_providers.is_empty() {
-        None
-    } else {
-        Some(format!("{} provider(s) used", seen_providers.len()))
-    };
 
-    // OpenCode exposes no subscription quota of its own. We say so explicitly
-    // instead of inventing one; real quota for Anthropic/OpenAI/etc. comes from
-    // those providers' own collectors and is shown at provider level.
-    result.quotas.push(unavailable_quota(
-        PROVIDER_ID,
-        "OpenCode",
-        Some(TOOL_ID),
-        "Provider usage",
-        WindowType::ProviderSpecific,
-        "OpenCode records token usage per provider and model but has no subscription quota of its own. Subscription quota for the underlying providers (Anthropic, OpenAI, …) is shown under those providers, because it cannot be attributed to individual models or to OpenCode itself.",
-        ctx.now,
-    ));
+    // OpenCode never says how much free usage is left, only that the limit was
+    // hit and when it lifts. Limits of Anthropic/OpenAI/etc. come from those
+    // providers' own collectors.
+    let free_limit = db_path.as_deref().and_then(|path| latest_free_limit(path, ctx.now));
+    result.quotas.push(free_limit_quota(free_limit.as_ref(), ctx.now));
 
     result.state = Some(if result.usage.is_empty() { IntegrationState::Idle } else { IntegrationState::Active });
     result.message = Some(if read_notes.is_empty() {
@@ -478,6 +489,127 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         read_notes.join("; ")
     });
     result
+}
+
+/// Label of the window that tracks OpenCode's free models.
+const FREE_LIMIT_LABEL: &str = "Free models";
+/// Claude's longest window is weekly, so older readings have always reset.
+const CLAUDE_LIMIT_LOOKBACK_DAYS: i64 = 8;
+const FREE_LIMIT_LOOKBACK_DAYS: i64 = 30;
+
+/// The newest limit reading Claude returned to OpenCode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeLimitReading {
+    /// Window name to `{utilization, resetsAt}`, exactly as Claude sent it.
+    pub windows: Value,
+    pub observed_at: String,
+    pub source: PathBuf,
+}
+
+/// Reads the limit figures OpenCode stores with finished Claude replies.
+/// Used by the Claude collector, which owns Claude's quota windows.
+pub fn latest_claude_limits(ctx: &CollectContext<'_>) -> Option<ClaudeLimitReading> {
+    let source = locate_sources(ctx).0?;
+    let db = Database::open_read_only(&source).ok()?;
+    let since = ctx.now.timestamp_millis() - CLAUDE_LIMIT_LOOKBACK_DAYS * 86_400_000;
+    let (observed_ms, windows): (i64, String) = db
+        .connection()
+        .query_row(
+            "SELECT CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
+                    json_extract(data, '$.native.rateLimit.unifiedWindows')
+             FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND json_extract(data, '$.model.providerID') = ?2
+               AND json_type(data, '$.native.rateLimit.unifiedWindows') = 'object'
+             ORDER BY time_created DESC LIMIT 1",
+            rusqlite::params![since, CLAUDE_AGENT_PROVIDER],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    Some(ClaudeLimitReading {
+        windows: serde_json::from_str(&windows).ok()?,
+        observed_at: from_unix_millis(observed_ms)?,
+        source,
+    })
+}
+
+/// What OpenCode recorded about running out of free usage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FreeLimit {
+    /// The last time a request was refused.
+    pub last_hit_ms: i64,
+    /// Reset time while the limit is in force; `None` once it has passed or a
+    /// free request has succeeded again.
+    pub active_until_ms: Option<i64>,
+}
+
+fn latest_free_limit(path: &Path, now: DateTime<Utc>) -> Option<FreeLimit> {
+    let db = Database::open_read_only(path).ok()?;
+    let conn = db.connection();
+    let since = now.timestamp_millis() - FREE_LIMIT_LOOKBACK_DAYS * 86_400_000;
+    let last_success: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(time_created), 0) FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND json_extract(data, '$.model.providerID') = ?2
+               AND json_extract(data, '$.error') IS NULL
+               AND json_extract(data, '$.tokens.output') > 0",
+            rusqlite::params![since, PROVIDER_ID],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT time_created,
+                    CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
+                    CAST(json_extract(data, '$.error.retryAfterMs') AS INTEGER)
+             FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND json_extract(data, '$.error.type') = 'provider.free-limit'
+             ORDER BY time_created ASC",
+        )
+        .ok()?;
+    let hits: Vec<(i64, i64, Option<i64>)> = stmt
+        .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()?
+        .flatten()
+        .collect();
+    // Every further refusal computes the same reset time a second or so apart.
+    // The first one is used, so the window (and its alert) stays the same.
+    let active_until_ms = hits
+        .iter()
+        .filter(|(created, _, _)| *created > last_success)
+        .filter_map(|(_, hit, retry)| retry.map(|r| hit + r))
+        .find(|resets| *resets > now.timestamp_millis());
+    Some(FreeLimit { last_hit_ms: hits.last()?.1, active_until_ms })
+}
+
+/// Turns the free-limit state into a quota window: 0% left while the limit is
+/// in force, otherwise "not available" because OpenCode gives no figure.
+fn free_limit_quota(limit: Option<&FreeLimit>, now: DateTime<Utc>) -> QuotaRecord {
+    if let Some(resets_at_ms) = limit.and_then(|l| l.active_until_ms) {
+        // No `observed_at`: the refusal stays true until the reset time, so it
+        // must not be flagged as an old reading while the limit is in force.
+        return provider_reported_quota(
+            PROVIDER_ID,
+            DISPLAY_NAME,
+            Some(TOOL_ID),
+            None,
+            FREE_LIMIT_LABEL,
+            WindowType::ProviderSpecific,
+            None,
+            100.0,
+            from_unix_millis(resets_at_ms),
+            None,
+            Some("OpenCode reported that its free usage has run out. Free models work again after the reset.".to_string()),
+            now,
+        );
+    }
+    let mut detail = "OpenCode does not report how much free usage is left, only when the limit is reached. The reset time appears here when that happens.".to_string();
+    if let Some(at) = limit.and_then(|l| ts_from_ms(l.last_hit_ms)) {
+        detail.push_str(&format!(" Last reached on {}.", at.with_timezone(&Local).format("%-d %b at %-I:%M %p")));
+    }
+    unavailable_quota(PROVIDER_ID, DISPLAY_NAME, Some(TOOL_ID), FREE_LIMIT_LABEL, WindowType::ProviderSpecific, &detail, now)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -489,7 +621,10 @@ pub struct SessionMeta {
 }
 
 /// Reads the OpenCode SQLite database (v2 schema preferred, v1 fallback).
-pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenCodeMessage>, HashMap<String, SessionMeta>, String)> {
+pub fn read_database(
+    path: &Path,
+    ctx: &CollectContext<'_>,
+) -> Result<(Vec<OpenCodeMessage>, HashMap<String, SessionMeta>, String, FileCursor)> {
     let db = open_readonly(path)?;
     let conn = db.connection();
 
@@ -511,15 +646,13 @@ pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenC
     };
 
     // Incremental cursor: re-read a small overlap window so in-flight messages
-    // are finalised; the dedupe key guarantees no duplicates.
-    let cursor_key = format!("opencode-db:{}", path.display());
-    let since_ms: i64 = ctx
-        .cursors
-        .get(&cursor_key)
-        .map(|c| c.offset as i64)
-        .map(|v| (v - 5 * 60 * 1000).max(0))
-        .unwrap_or(0);
-    let mut max_seen_ms = since_ms;
+    // are finalised; the dedupe key guarantees no duplicates. The stored offset
+    // is kept as the baseline so the cursor never drifts backwards.
+    let cursor_key = cursor_key_for(path);
+    let stored_ms: i64 = ctx.cursors.get(&cursor_key).map(|c| c.offset as i64).unwrap_or(0);
+    let since_ms: i64 = (stored_ms - 5 * 60 * 1000).max(0);
+    let mut max_seen_ms = stored_ms;
+    let skip_claude_agent = ctx.settings.provider_enabled(ProviderId::CLAUDE);
 
     let mut messages: Vec<OpenCodeMessage> = Vec::new();
     let mut sessions: HashMap<String, SessionMeta> = HashMap::new();
@@ -529,16 +662,18 @@ pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenC
         let has_type = cols.iter().any(|c| c == "type");
         let has_data = cols.iter().any(|c| c == "data");
         if has_data {
-            // NOTE: the SELECT must stay at exactly 8 columns — the row
+            let has_time_updated = cols.iter().any(|c| c == "time_updated");
+            let cursor_col = if has_time_updated { "m.time_updated" } else { "m.time_created" };
+            // NOTE: the SELECT must stay at exactly 9 columns — the row
             // destructuring below has no slot for `m.type`, and a TEXT value
             // landing in an integer slot would make every row fail conversion
             // (silently dropped by `rows.flatten()`). The WHERE clause already
             // filters to assistant messages, so the type column is never read.
             let sql = format!(
-                "SELECT m.id, m.session_id, m.time_created, m.data, s.directory, s.title, s.fork_session_id, s.time_created
+                "SELECT m.id, m.session_id, m.time_created, m.data, s.directory, s.title, s.fork_session_id, s.time_created, {cursor_col}
                  FROM session_message m LEFT JOIN session_v2 s ON s.id = m.session_id
-                 WHERE m.time_created >= ?1 {}
-                 ORDER BY m.time_created ASC",
+                 WHERE {cursor_col} >= ?1 {}
+                 ORDER BY {cursor_col} ASC",
                 if has_type { "AND m.type = 'assistant'" } else { "" }
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -552,11 +687,13 @@ pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenC
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
                 ))
             })?;
+            let mut claude_agent_skipped = 0usize;
             for row in rows.flatten() {
-                let (id, session_id, time_created, data, directory, title, fork_session_id, session_created) = row;
-                if let Some(t) = time_created {
+                let (id, session_id, time_created, data, directory, title, fork_session_id, session_created, cursor_ts) = row;
+                if let Some(t) = cursor_ts {
                     max_seen_ms = max_seen_ms.max(t);
                 }
                 sessions.entry(session_id.clone()).or_insert_with(|| SessionMeta {
@@ -577,12 +714,30 @@ pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenC
                 }
                 let Some(raw) = data else { continue };
                 let Ok(value) = serde_json::from_str::<Value>(&raw) else { continue };
-                if let Some(parsed) = parse_message_data(&value, &id, &session_id, time_created) {
-                    messages.push(parsed);
+                let raw_provider = raw_provider_id(&value);
+                let parsed = if has_type {
+                    parse_assistant_payload(&value, &id, &session_id, time_created)
+                } else {
+                    parse_message_data(&value, &id, &session_id, time_created)
+                };
+                let Some(parsed) = parsed else { continue };
+                if skip_claude_agent && raw_provider.trim().eq_ignore_ascii_case(CLAUDE_AGENT_PROVIDER) {
+                    claude_agent_skipped += 1;
+                    continue;
                 }
+                messages.push(parsed);
             }
-            let note = format!("opencode.db (schema v2): {} message(s)", messages.len());
-            return Ok((messages, sessions, note));
+            let mut note = format!("opencode.db (schema v2): {} message(s)", messages.len());
+            if claude_agent_skipped > 0 {
+                note.push_str(&format!("; {} handled by the Claude Code integration", claude_agent_skipped));
+            }
+            let cursor = FileCursor {
+                path: cursor_key.clone(),
+                offset: max_seen_ms.max(0) as u64,
+                size: 0,
+                mtime_ms: None,
+            };
+            return Ok((messages, sessions, note, cursor));
         }
     }
 
@@ -590,26 +745,36 @@ pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenC
         let cols = columns_of("message");
         let has_data = cols.iter().any(|c| c == "data");
         if has_data {
-            let sql = "SELECT id, session_id, time_created, data FROM message WHERE time_created >= ?1 ORDER BY time_created ASC";
-            let mut stmt = conn.prepare(sql)?;
+            let has_time_updated = cols.iter().any(|c| c == "time_updated");
+            let cursor_col = if has_time_updated { "time_updated" } else { "time_created" };
+            let sql = format!(
+                "SELECT id, session_id, time_created, data, {cursor_col} FROM message WHERE {cursor_col} >= ?1 ORDER BY {cursor_col} ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([since_ms], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<i64>>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
                 ))
             })?;
+            let mut claude_agent_skipped = 0usize;
             for row in rows.flatten() {
-                let (id, session_id, time_created, data) = row;
-                if let Some(t) = time_created {
+                let (id, session_id, time_created, data, cursor_ts) = row;
+                if let Some(t) = cursor_ts {
                     max_seen_ms = max_seen_ms.max(t);
                 }
                 let Some(raw) = data else { continue };
                 let Ok(value) = serde_json::from_str::<Value>(&raw) else { continue };
-                if let Some(parsed) = parse_message_data(&value, &id, &session_id, time_created) {
-                    messages.push(parsed);
+                let raw_provider = raw_provider_id(&value);
+                let Some(parsed) = parse_message_data(&value, &id, &session_id, time_created) else { continue };
+                if skip_claude_agent && raw_provider.trim().eq_ignore_ascii_case(CLAUDE_AGENT_PROVIDER) {
+                    claude_agent_skipped += 1;
+                    continue;
                 }
+                messages.push(parsed);
             }
             if has_table("session") {
                 let scols = columns_of("session");
@@ -626,8 +791,17 @@ pub fn read_database(path: &Path, ctx: &CollectContext<'_>) -> Result<(Vec<OpenC
                     }
                 }
             }
-            let note = format!("opencode.db (schema v1): {} message(s)", messages.len());
-            return Ok((messages, sessions, note));
+            let mut note = format!("opencode.db (schema v1): {} message(s)", messages.len());
+            if claude_agent_skipped > 0 {
+                note.push_str(&format!("; {} handled by the Claude Code integration", claude_agent_skipped));
+            }
+            let cursor = FileCursor {
+                path: cursor_key.clone(),
+                offset: max_seen_ms.max(0) as u64,
+                size: 0,
+                mtime_ms: None,
+            };
+            return Ok((messages, sessions, note, cursor));
         }
     }
 
@@ -711,17 +885,6 @@ pub fn cursor_key_for(db_path: &Path) -> String {
     format!("opencode-db:{}", db_path.display())
 }
 
-/// Persists the newest message timestamp so the next run only reads new rows.
-pub fn store_cursor(db: &Database, db_path: &Path, newest_ms: i64) -> Result<()> {
-    let cursor = FileCursor {
-        path: cursor_key_for(db_path),
-        offset: newest_ms.max(0) as u64,
-        size: 0,
-        mtime_ms: Some(chrono::Utc::now().timestamp_millis()),
-    };
-    crate::db::repo::save_cursor(db, &cursor)
-}
-
 /// Public helper used by tests and by the CLI to build a `DateTime` in UTC.
 pub fn ts_from_ms(ms: i64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms)
@@ -730,7 +893,6 @@ pub fn ts_from_ms(ms: i64) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Database as AimDatabase;
     use crate::paths::{HostOs, PathEnv};
     use crate::providers::common::http::MockHttpClient;
     use crate::security::MemorySecretStore;
@@ -790,10 +952,11 @@ mod tests {
         assert_eq!(m.model_id, "deepseek-v4.1-flash");
         assert_eq!(m.provider_id, "opencode-go");
         assert_eq!(m.variant.as_deref(), Some("high"));
-        // input is reported including cache reads, so fresh input is the remainder
-        assert_eq!(m.tokens.input, 0);
+        // OpenCode's counts are additive: input excludes cache reads, and
+        // reasoning is folded into output while still being reported separately.
+        assert_eq!(m.tokens.input, 652);
         assert_eq!(m.tokens.cache_read, 284288);
-        assert_eq!(m.tokens.output, 152);
+        assert_eq!(m.tokens.output, 290);
         assert_eq!(m.tokens.reasoning, 138);
         assert_eq!(m.reported_cost_usd, None);
         assert!(m.timestamp.starts_with("2026-11-10"));
@@ -808,7 +971,7 @@ mod tests {
         let m = parse_message_data(&data, "msg_2", "ses_1", None).unwrap();
         assert_eq!(m.model_id, "claude-opus-4-5");
         assert_eq!(m.provider_id, "anthropic");
-        assert_eq!(m.tokens.input, 600);
+        assert_eq!(m.tokens.input, 1000);
         assert_eq!(m.tokens.cache_write, 50);
         assert_eq!(m.reported_cost_usd, Some(0.0123));
     }
@@ -828,8 +991,211 @@ mod tests {
         assert_eq!(normalize_provider_id("Anthropic"), "anthropic");
         assert_eq!(normalize_provider_id("OpenRouter"), "openrouter");
         assert_eq!(normalize_provider_id("gemini"), "google");
+        assert_eq!(normalize_provider_id("claude-agent"), "anthropic");
         assert_eq!(normalize_provider_id("some-new-provider"), "some-new-provider");
         assert_eq!(normalize_provider_id(""), "unknown");
+    }
+
+    /// Fixture for the real v2 layout, including the `time_updated` column.
+    fn make_v2_db_with_updated(path: &Path, rows: &[(&str, &str, i64, i64, &str)]) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, fork_session_id TEXT, directory TEXT, title TEXT, model TEXT, time_created INTEGER);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2(id, directory, title, model, time_created) VALUES ('ses_1','/home/dev/proj-alpha','Alpha','{}', 1000)",
+            [],
+        )
+        .unwrap();
+        for (id, session, created, updated, data) in rows {
+            conn.execute(
+                "INSERT INTO session_message(id, session_id, type, seq, time_created, time_updated, data) VALUES (?1, ?2, 'assistant', 1, ?3, ?4, ?5)",
+                rusqlite::params![id, session, created, updated, data],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn real_v2_message_without_role_in_data_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let data = r#"{"time":{"created":1798351141540,"firstToken":1,"streamed":1,"completed":1798351162636},"agent":"build","model":{"id":"big-pickle","providerID":"opencode","variant":"high"},"content":[],"finish":"stop","cost":0,"tokens":{"input":4962,"output":187,"reasoning":22,"cache":{"read":8704,"write":0}}}"#;
+        make_v2_db_with_updated(
+            &oc_dir.join("opencode.db"),
+            &[("msg_real", "ses_1", 1_798_351_141_540, 1_798_351_162_636, data)],
+        );
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let settings = AppSettings::default();
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let cursors = BTreeMap::new();
+        let out = OpenCodeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors));
+        assert!(out.detected);
+        assert_eq!(out.usage.len(), 1);
+        assert_eq!(out.usage[0].model_id, "big-pickle");
+        assert_eq!(out.usage[0].provider_id.as_str(), "opencode");
+        assert_eq!(out.usage[0].tokens.input, 4962);
+        assert_eq!(out.usage[0].tokens.output, 209);
+        assert_eq!(out.usage[0].tokens.reasoning, 22);
+        assert_eq!(out.usage[0].tokens.cache_read, 8704);
+    }
+
+    #[test]
+    fn claude_agent_requests_are_skipped_only_while_claude_is_enabled() {
+        let data = r#"{"model":{"id":"claude-sonnet-4-5","providerID":"claude-agent"},"tokens":{"input":100,"output":10}}"#;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        make_v2_db(
+            &oc_dir.join("opencode.db"),
+            &[("msg_ca", "ses_1", 1_794_308_896_757, "", data)],
+        );
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let cursors = BTreeMap::new();
+        let enabled = AppSettings::default();
+        let out = OpenCodeAdapter.collect(&ctx(&env, &enabled, &http, &secrets, &cursors));
+        assert!(out.usage.is_empty(), "claude-agent requests are owned by the Claude collector");
+        let msg = out.message.unwrap_or_default();
+        assert!(msg.contains("; 1 handled by the Claude Code integration"), "message was: {msg}");
+
+        let mut disabled = AppSettings::default();
+        disabled.disabled_providers = vec![ProviderId::CLAUDE.to_string()];
+        let out = OpenCodeAdapter.collect(&ctx(&env, &disabled, &http, &secrets, &cursors));
+        assert_eq!(out.usage.len(), 1);
+        assert_eq!(out.usage[0].provider_id.as_str(), "anthropic");
+        assert_eq!(out.usage[0].model_id, "claude-sonnet-4-5");
+    }
+
+    #[test]
+    fn free_limit_is_shown_only_while_it_is_in_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let db_path = oc_dir.join("opencode.db");
+        let hit = now().timestamp_millis() - 45 * 60_000;
+        let refused = r#"{"model":{"id":"big-pickle","providerID":"opencode"},"error":{"type":"provider.free-limit","status":429,"retryAfterMs":4213000}}"#;
+        let ok = r#"{"model":{"id":"big-pickle","providerID":"opencode"},"tokens":{"input":10,"output":5}}"#;
+        // The second refusal reports a reset time that differs by a second.
+        make_v2_db(
+            &db_path,
+            &[
+                ("m0", "ses_1", hit - 1000, "", ok),
+                ("m1", "ses_1", hit, "", refused),
+                ("m1b", "ses_1", hit + 500, "", &refused.replace("4213000", "4214000")),
+            ],
+        );
+
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let settings = AppSettings::default();
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let cursors = BTreeMap::new();
+        let out = OpenCodeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors));
+        assert_eq!(out.usage.len(), 1, "a refused request is not usage");
+        assert_eq!(out.quotas.len(), 1);
+        let q = &out.quotas[0];
+        assert_eq!(q.source, QuotaSource::ProviderReported);
+        assert_eq!(q.remaining_percent, Some(0.0));
+        assert_eq!(q.resets_at, from_unix_millis(hit + 4_213_000));
+        // 45 minutes old, but still in force: not a stale reading.
+        let evaluated = crate::quota::evaluate_record(q.clone(), now(), 1800);
+        assert_eq!(evaluated.record.availability, Availability::Available);
+
+        // Once the reset time has passed there is no figure to show.
+        let later = now() + chrono::Duration::hours(1);
+        let q = free_limit_quota(latest_free_limit(&db_path, later).as_ref(), later);
+        assert_eq!(q.source, QuotaSource::Unavailable);
+        assert_eq!(q.used_percent, None);
+        assert!(q.detail.unwrap().contains("Last reached on"));
+
+        // A free request that succeeds after the refusal lifts it early.
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "INSERT INTO session_message(id, session_id, type, seq, time_created, data) VALUES ('m2', 'ses_1', 'assistant', 1, ?1, ?2)",
+                rusqlite::params![hit + 1000, ok],
+            )
+            .unwrap();
+        let lifted = latest_free_limit(&db_path, now()).unwrap();
+        assert_eq!(lifted.active_until_ms, None);
+        assert_eq!(free_limit_quota(Some(&lifted), now()).source, QuotaSource::Unavailable);
+    }
+
+    #[test]
+    fn shared_cursor_keeps_a_message_created_old_but_updated_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let db_path = oc_dir.join("opencode.db");
+        let data1 = r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":10,"output":1}}"#;
+        let data2 = r#"{"model":{"id":"gpt-5-mini","providerID":"openai"},"tokens":{"input":20,"output":2}}"#;
+        let first_updated = 1_800_000_000_000_i64;
+        make_v2_db_with_updated(
+            &db_path,
+            &[("msg_1", "ses_1", first_updated, first_updated, data1)],
+        );
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let settings = AppSettings::default();
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let empty_cursors = BTreeMap::new();
+        let first = OpenCodeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &empty_cursors));
+        assert_eq!(first.usage.len(), 1);
+        let cursor = first.cursors.iter().find(|c| c.path == cursor_key_for(&db_path)).cloned().expect("database cursor");
+        assert_eq!(cursor.offset, first_updated as u64);
+        let cursors: BTreeMap<String, FileCursor> = first.cursors.iter().map(|c| (c.path.clone(), c.clone())).collect();
+
+        // The second row was created long before the first one was processed,
+        // but only finished (time_updated) after it.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO session_message(id, session_id, type, seq, time_created, time_updated, data) VALUES (?1, ?2, 'assistant', 1, ?3, ?4, ?5)",
+                rusqlite::params!["msg_2", "ses_1", first_updated - 600_000_000_i64, first_updated + 100_000_i64, data2],
+            )
+            .unwrap();
+        }
+        let second = OpenCodeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors));
+        assert!(second.usage.iter().any(|u| u.model_id == "gpt-5-mini"), "message updated after the cursor must not be lost");
+        let advanced = second.cursors.iter().find(|c| c.path == cursor_key_for(&db_path)).unwrap();
+        assert_eq!(advanced.offset, (first_updated + 100_000_i64) as u64);
+    }
+
+    #[test]
+    fn cursor_never_moves_backwards_when_nothing_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let db_path = oc_dir.join("opencode.db");
+        let row_updated = 1_800_000_000_000_i64;
+        let data = r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":10,"output":1}}"#;
+        make_v2_db_with_updated(&db_path, &[("msg_1", "ses_1", row_updated, row_updated, data)]);
+        let stored = row_updated + 10 * 60 * 1000;
+        let mut cursors = BTreeMap::new();
+        let key = cursor_key_for(&db_path);
+        cursors.insert(
+            key.clone(),
+            FileCursor { path: key.clone(), offset: stored as u64, size: 0, mtime_ms: None },
+        );
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let settings = AppSettings::default();
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let out = OpenCodeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors));
+        let cursor = out.cursors.iter().find(|c| c.path == key).unwrap();
+        assert_eq!(cursor.offset, stored as u64);
     }
 
     #[test]
@@ -1014,13 +1380,5 @@ mod tests {
         assert!(out.detected);
         assert_eq!(out.usage.len(), 1);
         assert_eq!(out.usage[0].model_id, "gpt-5-mini");
-    }
-
-    #[test]
-    fn cursor_round_trip_helper() {
-        let db = AimDatabase::open_in_memory().unwrap();
-        store_cursor(&db, Path::new("/tmp/opencode.db"), 123456).unwrap();
-        let loaded = crate::db::repo::load_cursors(&db).unwrap();
-        assert_eq!(loaded.get("opencode-db:/tmp/opencode.db").unwrap().offset, 123456);
     }
 }

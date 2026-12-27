@@ -137,7 +137,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             sources,
             state: Some(IntegrationState::NeedsConfiguration),
             message: Some(
-                "Add an OpenAI *admin* API key in Settings → Providers → OpenAI API to import organisation token usage and costs. Regular project keys cannot read organisation usage."
+                "Add an OpenAI admin API key in Providers → OpenAI API → Details to import organisation token usage and costs. Regular project keys cannot read organisation usage."
                     .into(),
             ),
             capabilities: caps,
@@ -182,7 +182,9 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                     continue;
                 }
                 result.usage.push(UsageRecord {
-                    dedupe_key: format!("openai-api:{}:{}:{}", b.start_time, model_id, b.input_tokens + b.output_tokens),
+                    // The totals of the current day keep growing, so they are
+                    // not part of the key: a later read updates the same row.
+                    dedupe_key: format!("openai-api:{}:{model_id}", b.start_time),
                     tool_id: ToolId::new(TOOL_ID),
                     provider_id: ProviderId::new("openai"),
                     model_id: model_id.clone(),
@@ -200,6 +202,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                     },
                     reported_cost_usd: None,
                     estimated_cost_usd: None,
+                    via_tool_id: None,
                     cost_source: QuotaSource::Unavailable,
                 });
             }
@@ -209,7 +212,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         }
         Ok(resp) => {
             let hint = if resp.status == 401 || resp.status == 403 {
-                "the key must be an organisation *admin* key with Usage permissions"
+                "the key must be an organisation admin key with Usage permissions"
             } else {
                 "the Usage API rejected the request"
             };
@@ -325,7 +328,7 @@ fn collect_custom(ctx: &CollectContext<'_>) -> CollectionResult {
             tool_id: CUSTOM_TOOL_ID.to_string(),
             detected: false,
             state: Some(IntegrationState::NeedsConfiguration),
-            message: Some("Set a base URL (for example https://api.example.com/v1) in Settings → Providers → Custom endpoint.".into()),
+            message: Some("Set a base URL (for example https://api.example.com/v1) in Providers → Custom endpoint → Details.".into()),
             capabilities: caps,
             ..Default::default()
         };
