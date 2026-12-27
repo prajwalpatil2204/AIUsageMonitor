@@ -196,6 +196,7 @@ fn last_input() -> u32 {
     let _ = unsafe { GetLastInputInfo(&mut info) };
     info.dwTime
 }
+
 unsafe fn read_room(automation: Option<&IUIAutomation>) -> Option<Room> {
     let bar = find_taskbar()?;
     let area = rect_of(bar)?;
