@@ -1,0 +1,36 @@
+/// Codex session lines as Codex writes them.
+namespace usage
+
+priv const META: str = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\"}}"
+priv const TURN: str = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\"}}"
+
+priv fn count_line(second: str, total: u64, last: u64) -> str {
+    "{\"timestamp\":\"2026-12-27T01:00:${second}Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":$total,\"cached_input_tokens\":10,\"output_tokens\":5},\"last_token_usage\":{\"input_tokens\":$last}},\"rate_limits\":{\"primary\":{\"used_percent\":$last,\"window_minutes\":300,\"resets_at\":60},\"secondary\":null}}}"
+}
+
+priv fn read_lines(lines: Vec<str>) -> (Store, CodexLimits) {
+    let store = Store.new()
+    let newest = CodexLimits {}
+    let file = CodexFile { session: "file" }
+    for l in lines { codex_line(l, "now", mut file, mut newest, mut store) }
+    (store, newest)
+}
+
+test "requests come from the last usage and repeats are left out" {
+    let (store, newest) = read_lines([META, TURN, count_line("01", 100, 30), count_line("02", 100, 30), count_line("03", 150, 50)])
+    assert store.records.len() == 2
+    assert store.records[0].key == "codex:s1:2026-12-27T01:00:01Z:30"
+    assert store.records[0].model == "gpt-5-codex"
+    assert store.records[1].tokens == Tokens { input: 50 }
+    assert newest.at == "2026-12-27T01:00:03Z" && newest.limits.len() == 1
+    assert newest.limits[0].name == "5-hour limit" && newest.limits[0].used_percent == 50.0
+    assert newest.limits[0].resets_at == "1970-01-01T00:01:00Z"
+}
+
+test "without a last usage the totals are compared" {
+    let (store, _newest) = read_lines([count_line("01", 100, 0), count_line("02", 160, 0)])
+    assert store.records.len() == 2
+    assert store.records[0].tokens == Tokens { input: 90, output: 5, cache_read: 10 }
+    assert store.records[1].tokens == Tokens { input: 60 }
+    assert store.records[1].model == "unknown" && store.records[1].session == "file"
+}

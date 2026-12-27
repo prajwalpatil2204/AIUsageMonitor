@@ -1,0 +1,99 @@
+/// Claude Code transcripts: `projects/<project>/<session>.jsonl` and its subagents.
+namespace usage
+
+const CLAUDE_DEPTH: u64 = 4
+
+/// One transcript line as a record, or nothing when it is not a finished reply with usage.
+pub fn claude_record(line: [u8], file_session: str, now: str) -> Option<Record> {
+    if !has(line, b"\"assistant\"") || !has(line, b"\"usage\"") { return .None }
+    let c = std.json.Cursor.new(line)
+    if text_at(c, "type") != .Some("assistant") { return .None }
+    let .Some(message) = field(c, "message") else { return .None }
+    let .Some(usage) = field(message, "usage") else { return .None }
+    let model = (text_at(message, "model") ?? "").trim()
+    // Claude Code writes `<synthetic>` replies itself; they use nothing.
+    if model.is_empty() || model == "<synthetic>" { return .None }
+
+    let written = int_or_zero(usage, "cache_creation_input_tokens")
+    if field(usage, "cache_creation") is .Some(split) {
+        let parts = int_or_zero(split, "ephemeral_5m_input_tokens") + int_or_zero(split, "ephemeral_1h_input_tokens")
+        if parts > 0 { written = parts }
+    }
+    let tokens = Tokens {
+        input: int_or_zero(usage, "input_tokens")
+        output: int_or_zero(usage, "output_tokens")
+        cache_read: int_or_zero(usage, "cache_read_input_tokens")
+        cache_write: written
+    }
+    if tokens.is_empty() || !is_whole(line) { return .None }
+
+    let id = text_at(message, "id") ?? ""
+    let session = text_at(c, "sessionId") ?? file_session.clone()
+    let at = utc_text(text_at(c, "timestamp") ?? "") ?? now.clone()
+    let key = if id.is_empty() {
+        "claude:$session:$at:${tokens.output}"
+    } else if text_at(c, "requestId") is .Some(request) {
+        "claude:$id:$request"
+    } else {
+        "claude:$session:$id"
+    }
+    .Some(Record { key, tool: "claude-code", provider: "anthropic", model, session, at, tokens })
+}
+
+/// Reads every transcript under `projects`. Claude Code repeats one reply on several lines.
+pub fn read_claude(projects: str, now: str, mut store: Store) -> u64 needs { std.sys.Fs } {
+    let failed: u64 = 0
+    for file in find_files(projects, ".jsonl", CLAUDE_DEPTH) {
+        let session = file_stem(file.path, ".jsonl")
+        let read = try each_line(file.path) { line =>
+            if claude_record(line, session, now) is .Some(r) { store.add_longest(r) }
+        }
+        if read.is_err() { failed += 1 }
+    }
+    failed
+}
+
+/// The file name in `path` without `suffix`.
+pub fn file_stem(path: str, suffix: str) -> str {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '\\' || path.byte(i) == '/' { start = i + 1 }
+    }
+    let name = path[start..].clone()
+    if name.len() > suffix.len() && std.text.ascii_lower_str(name).ends_with(suffix) {
+        name[..name.len() - suffix.len()].clone()
+    } else {
+        name
+    }
+}
+
+test "a reply becomes a record" {
+    let line = "{\"type\":\"assistant\",\"requestId\":\"r1\",\"sessionId\":\"s1\",\"timestamp\":\"2026-12-27T01:02:03.456Z\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":3,\"output_tokens\":40,\"cache_creation_input_tokens\":9,\"cache_read_input_tokens\":100,\"cache_creation\":{\"ephemeral_5m_input_tokens\":4,\"ephemeral_1h_input_tokens\":6}}}}"
+    let .Some(r) = claude_record(line, "file", "now") else {
+        assert false
+        return
+    }
+    assert r.key == "claude:m1:r1" && r.session == "s1" && r.model == "claude-opus-5-6"
+    assert r.at == "2026-12-27T01:02:03Z"
+    assert r.tokens == Tokens { input: 3, output: 40, cache_read: 100, cache_write: 10 }
+}
+
+test "other lines are left out" {
+    assert claude_record("{\"type\":\"user\",\"message\":{\"usage\":{}},\"x\":\"assistant\"}", "f", "n").is_none()
+    assert claude_record("{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":3}}}", "f", "n").is_none()
+    assert claude_record("{\"type\":\"assistant\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":0}}}", "f", "n").is_none()
+    assert claude_record("{\"type\":\"assistant\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":3}}", "f", "n").is_none()
+}
+
+test "a reply without ids gets a key from its time" {
+    let .Some(r) = claude_record("{\"type\":\"assistant\",\"message\":{\"model\":\"m\",\"usage\":{\"output_tokens\":3}}}", "file", "now") else {
+        assert false
+        return
+    }
+    assert r.key == "claude:file:now:3"
+}
+
+test "a file name gives the session" {
+    assert file_stem("C:\\a\\b.c\\s-1.jsonl", ".jsonl") == "s-1"
+    assert file_stem("C:/a/s.JSONL", ".jsonl") == "s"
+}

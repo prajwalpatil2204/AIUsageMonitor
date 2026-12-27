@@ -1,0 +1,250 @@
+/// OpenCode's database: one record for each finished reply, for the provider and model that wrote it.
+namespace usage
+
+/// OpenCode's name for Claude Code, whose own transcripts already hold those requests.
+const CLAUDE_AGENT: str = "claude-agent"
+const DAY_MS: i64 = 86_400_000
+/// Claude's longest window is a week, so older readings have reset.
+const CLAUDE_LIMIT_DAYS: i64 = 8
+const FREE_LIMIT_DAYS: i64 = 30
+
+/// What the replies say about limits.
+pub struct OpenCodeLimits {
+    pub claude_at: i64 = 0
+    pub claude: Vec<Limit> = []
+    /// The last free reply that succeeded.
+    free_ok_at: i64 = 0
+    refusals: Vec<Refusal> = []
+}
+
+/// A request OpenCode refused because the free use ran out.
+@derive(Copy)
+struct Refusal {
+    created: i64
+    hit: i64
+    retry_ms: Option<i64>
+}
+
+/// When free models work again, or nothing when they are not blocked.
+pub fn OpenCodeLimits.free_until(l: OpenCodeLimits, now_ms: i64) -> Option<i64> {
+    let sorted = l.refusals.clone()
+    sorted.sort_by { a, b => a.created.cmp(b.created) }
+    for r in sorted {
+        if r.created <= l.free_ok_at { continue }
+        if r.retry_ms is .Some(wait) {
+            if r.hit + wait > now_ms { return .Some(r.hit + wait) }
+        }
+    }
+    .None
+}
+
+pub fn provider_name(raw: str) -> str {
+    let id = std.text.lower(raw.trim())
+    match id {
+        "claude" | "anthropic" | "claude-code" | "claude-agent" => "anthropic"
+        "openai" | "openai-codex" | "codex" => "openai"
+        "open-router" | "openrouter" => "openrouter"
+        "gemini" | "google" | "google-vertex" | "vertex" => "google"
+        "github-copilot" | "copilot" => "github-copilot"
+        "opencode" | "opencode-zen" => "opencode"
+        "ollama" | "local" => "ollama"
+        "" => "unknown"
+        _ => id
+    }
+}
+
+struct ModelRef {
+    id: str
+    provider: str
+}
+
+fn first_text(c: std.json.Cursor, keys: Vec<str>) -> str {
+    for k in keys {
+        if field(c, k).is_some() { return text_at(c, k) ?? "" }
+    }
+    ""
+}
+
+/// The model of a reply, in the nested form of newer versions or the flat form of older ones.
+fn model_of(data: std.json.Cursor) -> Option<ModelRef> {
+    if field(data, "model") is .Some(m) {
+        if is_object(m) {
+            let id = text_at(m, "id") ?? ""
+            if !id.is_empty() { return .Some(ModelRef { id, provider: first_text(m, ["providerID", "providerId", "provider"]) }) }
+        } else {
+            let id = text_at(data, "model") ?? ""
+            if !id.is_empty() { return .Some(ModelRef { id, provider: first_text(data, ["providerID", "providerId"]) }) }
+        }
+    }
+    let id = first_text(data, ["modelID", "modelId"])
+    if id.is_empty() { return .None }
+    .Some(ModelRef { id, provider: first_text(data, ["providerID", "providerId"]) })
+}
+
+fn opencode_tokens(data: std.json.Cursor) -> Tokens {
+    let .Some(t) = field(data, "tokens") else { return Tokens {} }
+    let read = int_or_zero(t, "cache_read")
+    let written = int_or_zero(t, "cache_write")
+    if field(t, "cache") is .Some(cache) {
+        read = int_or_zero(cache, "read")
+        written = int_or_zero(cache, "write")
+    }
+    let reasoning = int_or_zero(t, "reasoning")
+    Tokens {
+        input: int_or_zero(t, "input")
+        // OpenCode counts reasoning beside the output, not inside it.
+        output: int_or_zero(t, "output") + reasoning
+        cache_read: read
+        cache_write: written
+        reasoning
+    }
+}
+
+/// When the reply was finished, else when it was started.
+fn reply_ms(data: std.json.Cursor, created: i64) -> i64 {
+    let .Some(time) = field(data, "time") else { return created }
+    if field(time, "completed").is_some() { return int_at(time, "completed") ?? created }
+    int_at(time, "created") ?? created
+}
+
+/// One reply. `copied` marks a message a forked session took over from its parent.
+pub fn opencode_reply(id: str, session: str, created: i64, text: str, copied: bool, now_ms: i64, mut limits: OpenCodeLimits, mut store: Store) {
+    if !is_whole(text) { return }
+    let data = std.json.Cursor.new(text)
+    let model = model_of(data)
+    let tokens = opencode_tokens(data)
+    note_limits(data, model, tokens, created, now_ms, mut limits)
+    if copied { return }
+    let .Some(m) = model else { return }
+    let name = m.id.trim()
+    let cost = num_at(data, "cost") ?? 0.0
+    if name.is_empty() || (tokens.is_empty() && cost <= 0.0) { return }
+    if std.text.eq_ignore_ascii_case(m.provider.trim(), CLAUDE_AGENT) { return }
+    store.add(Record {
+        key: "opencode:$id"
+        tool: "opencode"
+        provider: provider_name(m.provider)
+        model: name
+        session: session.clone()
+        at: utc_text_of_ms(reply_ms(data, created))
+        tokens
+    })
+}
+
+fn note_limits(data: std.json.Cursor, model: Option<ModelRef>, tokens: Tokens, created: i64, now_ms: i64, mut limits: OpenCodeLimits) {
+    let provider = match model {
+        .Some(m) => m.provider.clone()
+        .None => ""
+    }
+    if provider == CLAUDE_AGENT && created >= now_ms - CLAUDE_LIMIT_DAYS * DAY_MS && created > limits.claude_at {
+        let windows = claude_windows(data, utc_text_of_ms(reply_ms(data, created)))
+        if !windows.is_empty() {
+            limits.claude_at = created
+            limits.claude = move windows
+        }
+    }
+    if created < now_ms - FREE_LIMIT_DAYS * DAY_MS { return }
+    if field(data, "error") is .Some(e) && is_object(e) {
+        if text_at(e, "type") == .Some("provider.free-limit") {
+            limits.refusals.push(Refusal { created, hit: reply_ms(data, created), retry_ms: int_at(e, "retryAfterMs") })
+        }
+    } else if provider == "opencode" && tokens.output > tokens.reasoning && created > limits.free_ok_at {
+        limits.free_ok_at = created
+    }
+}
+
+fn claude_windows(data: std.json.Cursor, at: str) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    let .Some(native) = field(data, "native") else { return out }
+    let .Some(rate) = field(native, "rateLimit") else { return out }
+    let .Some(windows) = field(rate, "unifiedWindows") else { return out }
+    if !is_object(windows) { return out }
+    let left = windows
+    while (left.next_field() ?? .None) is .Some(w) {
+        let key = std.text.from_utf8_lossy(w.key_raw)
+        let .Some(share) = num_at(w.value, "utilization") else { continue }
+        let name = match key {
+            "five_hour" => "5-hour limit"
+            "seven_day" => "Weekly limit"
+            _ => key.replace("_", " ")
+        }
+        let resets_at = match int_at(w.value, "resetsAt") {
+            .Some(secs) => utc_text_of_secs(secs)
+            .None => ""
+        }
+        let percent = std.f64.round(share * 1000.0) / 10.0
+        out.push(Limit { provider: "anthropic", name, used_percent: std.f64.clamp(percent, 0.0, 100.0), resets_at, observed_at: at.clone() })
+    }
+    out
+}
+
+/// Whether a table has `column`.
+fn has_column(db: Db, table: str, column: str) -> bool needs { Sqlite } {
+    let found = false
+    let _ = try db.each_row("PRAGMA table_info($table)") { r =>
+        if (r.text(1) ?? "") == column { found = true }
+    }
+    found
+}
+
+/// Reads every reply in the database at `path`.
+pub fn read_opencode(path: str, now_ms: i64, mut limits: OpenCodeLimits, mut store: Store) needs { Sqlite } fails { SqlError } {
+    let db = open_db(path)?
+    defer db.close()
+    let newer = has_column(db, "session_message", "data") && has_column(db, "session_v2", "id")
+    let sql = if newer {
+        "SELECT m.id, m.session_id, m.time_created, m.data, s.fork_session_id IS NOT NULL AND m.time_created < s.time_created FROM session_message m LEFT JOIN session_v2 s ON s.id = m.session_id WHERE m.type = 'assistant'"
+    } else {
+        "SELECT id, session_id, time_created, data, 0 FROM message WHERE json_extract(data, '$$.role') = 'assistant'"
+    }
+    db.each_row(sql) { r =>
+        if r.text(3) is .Some(text) {
+            opencode_reply(r.text(0) ?? "", r.text(1) ?? "", r.int(2) ?? 0, text, (r.int(4) ?? 0) != 0, now_ms, mut limits, mut store)
+        }
+    }?
+}
+
+const NOW: i64 = 1_798_000_000_000
+
+test "a reply is counted for its own provider and model" {
+    let store = Store.new()
+    let limits = OpenCodeLimits {}
+    let text = "{\"model\":{\"id\":\"big-pickle\",\"providerID\":\"opencode-zen\"},\"time\":{\"created\":1000,\"completed\":2000},\"tokens\":{\"input\":5,\"output\":7,\"reasoning\":3,\"cache\":{\"read\":11,\"write\":13}}}"
+    opencode_reply("m1", "s1", 1000, text, false, NOW, mut limits, mut store)
+    opencode_reply("m2", "s1", 1000, text, true, NOW, mut limits, mut store)
+    assert store.records.len() == 1
+    let r = store.records[0].clone()
+    assert r.key == "opencode:m1" && r.provider == "opencode" && r.model == "big-pickle"
+    assert r.at == "1970-01-01T00:00:02Z"
+    assert r.tokens == Tokens { input: 5, output: 10, cache_read: 11, cache_write: 13, reasoning: 3 }
+}
+
+test "the older flat form works" {
+    let store = Store.new()
+    let limits = OpenCodeLimits {}
+    opencode_reply("m1", "s1", 3000, "{\"role\":\"assistant\",\"modelID\":\"gpt-5\",\"providerID\":\"codex\",\"tokens\":{\"input\":1,\"output\":2}}", false, NOW, mut limits, mut store)
+    assert store.records[0].provider == "openai" && store.records[0].at == "1970-01-01T00:00:03Z"
+}
+
+test "Claude replies give limits and no record" {
+    let store = Store.new()
+    let limits = OpenCodeLimits {}
+    let text = "{\"model\":{\"id\":\"opus\",\"providerID\":\"claude-agent\"},\"tokens\":{\"input\":5},\"native\":{\"rateLimit\":{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.07,\"resetsAt\":60},\"seven_day\":{\"utilization\":0.5}}}}}"
+    opencode_reply("m1", "s1", NOW - 1000, text, false, NOW, mut limits, mut store)
+    assert store.records.is_empty()
+    assert limits.claude.len() == 2
+    assert limits.claude[0].name == "5-hour limit" && limits.claude[0].used_percent == 7.0
+    assert limits.claude[0].resets_at == "1970-01-01T00:01:00Z"
+    assert limits.claude[1].used_percent == 50.0
+}
+
+test "the free limit holds until its reset or the next free reply" {
+    let store = Store.new()
+    let limits = OpenCodeLimits {}
+    let refused = "{\"model\":{\"id\":\"m\",\"providerID\":\"opencode\"},\"error\":{\"type\":\"provider.free-limit\",\"retryAfterMs\":5000}}"
+    opencode_reply("m1", "s1", NOW - 1000, refused, false, NOW, mut limits, mut store)
+    assert limits.free_until(NOW) == .Some(NOW + 4000)
+    assert limits.free_until(NOW + 4000) == .None
+    opencode_reply("m2", "s1", NOW - 500, "{\"model\":{\"id\":\"m\",\"providerID\":\"opencode\"},\"tokens\":{\"output\":4}}", false, NOW, mut limits, mut store)
+    assert limits.free_until(NOW) == .None
+}

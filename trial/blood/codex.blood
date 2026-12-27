@@ -1,0 +1,142 @@
+/// Codex sessions: `sessions/YYYY/MM/DD/rollout-*.jsonl`, also packed as `.jsonl.zst`.
+namespace usage
+
+const SESSIONS_DEPTH: u64 = 4
+const ARCHIVE_DEPTH: u64 = 3
+
+/// What has been read of one session file.
+pub struct CodexFile {
+    pub session: str
+    pub model: str = "unknown"
+    pub totals: Tokens = Tokens {}
+}
+
+/// The newest limits OpenAI sent to Codex.
+pub struct CodexLimits {
+    pub at: str = ""
+    pub limits: Vec<Limit> = []
+}
+
+fn codex_tokens(c: std.json.Cursor) -> Tokens {
+    let cached = int_or_zero(c, "cached_input_tokens")
+    Tokens {
+        // Codex counts cached tokens inside its input tokens.
+        input: std.num.max(int_or_zero(c, "input_tokens") - cached, 0)
+        output: int_or_zero(c, "output_tokens")
+        cache_read: cached
+        cache_write: int_or_zero(c, "cache_write_input_tokens")
+        reasoning: int_or_zero(c, "reasoning_output_tokens")
+    }
+}
+
+/// One line of a session. Adds its request to `store` and its limits to `newest`.
+pub fn codex_line(line: [u8], now: str, mut file: CodexFile, mut newest: CodexLimits, mut store: Store) {
+    if !has(line, b"token_count") && !has(line, b"turn_context") && !has(line, b"session_meta") { return }
+    if !is_whole(line) { return }
+    let c = std.json.Cursor.new(line)
+    let .Some(payload) = field(c, "payload") else { return }
+    if !is_object(payload) { return }
+
+    let kind = text_at(c, "type") ?? ""
+    if kind == "session_meta" {
+        if text_at(payload, "id") is .Some(id) {
+            file.session = id
+        } else if text_at(payload, "session_id") is .Some(id) {
+            file.session = id
+        }
+        if text_at(payload, "model") is .Some(m) { file.model = m }
+        return
+    }
+    if kind == "turn_context" {
+        if text_at(payload, "model") is .Some(m) {
+            file.model = m
+        } else if field(payload, "model_info") is .Some(info) {
+            if field(info, "slug").is_some() {
+                if text_at(info, "slug") is .Some(m) { file.model = m }
+            } else if text_at(info, "id") is .Some(m) {
+                file.model = m
+            }
+        }
+        return
+    }
+    if text_at(payload, "type") != .Some("token_count") { return }
+
+    let at = utc_text(text_at(c, "timestamp") ?? "") ?? utc_text(text_at(payload, "timestamp") ?? "") ?? now.clone()
+    let totals = Tokens {}
+    let last = Tokens {}
+    if field(payload, "info") is .Some(info) {
+        if field(info, "total_token_usage") is .Some(t) { totals = codex_tokens(t) }
+        if field(info, "last_token_usage") is .Some(t) { last = codex_tokens(t) }
+    }
+    // The same totals again are not a new request, only a new reading of the limits.
+    let used = if !totals.is_empty() && totals == file.totals {
+        Tokens {}
+    } else if !last.is_empty() {
+        last
+    } else {
+        totals.since(file.totals)
+    }
+    if !totals.is_empty() { file.totals = totals }
+
+    if field(payload, "rate_limits") is .Some(sent) {
+        if newest.at.is_empty() || at.cmp(newest.at) is .Greater {
+            let limits = codex_limits(sent, at)
+            if !limits.is_empty() {
+                newest.at = at.clone()
+                newest.limits = move limits
+            }
+        }
+    }
+
+    if used.is_empty() { return }
+    store.add(Record {
+        key: "codex:${file.session}:$at:${used.total()}"
+        tool: "codex"
+        provider: "openai"
+        model: file.model.clone()
+        session: file.session.clone()
+        at
+        tokens: used
+    })
+}
+
+fn codex_limits(sent: std.json.Cursor, at: str) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    if !is_object(sent) { return out }
+    for name in ["primary", "secondary"] {
+        let .Some(w) = field(sent, name) else { continue }
+        let .Some(used) = num_at(w, "used_percent") else { continue }
+        let label = match int_at(w, "window_minutes") {
+            .Some(300) => "5-hour limit"
+            .Some(10080) => "Weekly limit"
+            .Some(m) => "$m-minute limit"
+            .None => name.clone()
+        }
+        let resets_at = match int_at(w, "resets_at") {
+            .Some(secs) => utc_text_of_secs(secs)
+            .None => ""
+        }
+        out.push(Limit { provider: "openai", name: label, used_percent: std.f64.clamp(used, 0.0, 100.0), resets_at, observed_at: at.clone() })
+    }
+    out
+}
+
+/// Reads every session under the Codex folder.
+pub fn read_codex(home: str, now: str, mut newest: CodexLimits, mut store: Store) -> u64 needs { std.sys.Fs } {
+    let failed: u64 = 0
+    let files = find_files(std.path.join(home, "sessions"), ".jsonl", SESSIONS_DEPTH)
+    for f in find_files(std.path.join(home, "sessions"), ".jsonl.zst", SESSIONS_DEPTH) { files.push(f.clone()) }
+    for f in find_files(std.path.join(home, "archived_sessions"), ".jsonl", ARCHIVE_DEPTH) { files.push(f.clone()) }
+    for f in find_files(std.path.join(home, "archived_sessions"), ".jsonl.zst", ARCHIVE_DEPTH) { files.push(f.clone()) }
+    for f in files {
+        let packed = std.text.ascii_lower_str(f.path).ends_with(".zst")
+        let state = CodexFile { session: file_stem(f.path, if packed { ".jsonl.zst" } else { ".jsonl" }) }
+        let read: Option<()> = if packed {
+            try each_packed_line(f.path) { line => codex_line(line, now, mut state, mut newest, mut store) }
+        } else {
+            try each_line(f.path) { line => codex_line(line, now, mut state, mut newest, mut store) }
+        }
+        if read.is_none() { failed += 1 }
+    }
+    failed
+}

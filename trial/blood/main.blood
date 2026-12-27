@@ -1,0 +1,123 @@
+/// `usage`: what the AI coding tools on this PC have used.
+///
+/// `usage` prints a table and the limits, `usage records` prints one line for each request.
+/// It only reads the tools' files.
+namespace usage
+
+/// The value of `name`, or nothing when it is unset or blank.
+fn env_text(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var(name) else { return .None }
+    if v.trim().is_empty() { .None } else { .Some(v) }
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}
+
+/// OpenCode's database, in the places its versions have used.
+fn find_opencode_db(home: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = []
+    if env_text("OPENCODE_DATA_DIR") is .Some(d) { dirs.push(d) }
+    dirs.push(std.path.join(env_text("LOCALAPPDATA") ?? "$home\\AppData\\Local", "opencode"))
+    dirs.push("$home\\.local\\share\\opencode")
+    dirs.push(std.path.join(env_text("APPDATA") ?? "$home\\AppData\\Roaming", "opencode"))
+    for d in dirs {
+        if env_text("OPENCODE_DB") is .Some(name) {
+            let chosen = std.path.join(d, name)
+            if is_file(chosen) { return .Some(chosen) }
+        }
+        let path = std.path.join(d, "opencode.db")
+        if is_file(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// The totals of one model in one tool.
+struct ModelRow {
+    tool: str
+    provider: str
+    model: str
+    requests: u64
+    tokens: Tokens
+}
+
+fn by_model(records: Vec<Record>) -> Vec<ModelRow> {
+    let index: Map<str, u64> = Map.new()
+    let rows: Vec<ModelRow> = []
+    for r in records {
+        let key = "${r.tool}|${r.provider}|${r.model}"
+        let i = index.lookup(key) ?? rows.len()
+        if i == rows.len() {
+            index.insert(key, i)
+            rows.push(ModelRow { tool: r.tool.clone(), provider: r.provider.clone(), model: r.model.clone(), requests: 0, tokens: Tokens {} })
+        }
+        let t = rows[i].tokens
+        rows[i].requests += 1
+        rows[i].tokens = Tokens {
+            input: t.input + r.tokens.input
+            output: t.output + r.tokens.output
+            cache_read: t.cache_read + r.tokens.cache_read
+            cache_write: t.cache_write + r.tokens.cache_write
+            reasoning: t.reasoning + r.tokens.reasoning
+        }
+    }
+    rows.sort_by { a, b => b.tokens.total().cmp(a.tokens.total()) }
+    rows
+}
+
+fn counts(t: Tokens) -> str {
+    "${t.input}\t${t.output}\t${t.cache_read}\t${t.cache_write}\t${t.reasoning}"
+}
+
+fn show_limits(limits: Vec<Limit>, mut out: str) {
+    for l in limits {
+        out.push("limit\t${l.provider}\t${l.name}\t${l.used_percent}\t${l.resets_at}\t${l.observed_at}\n")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let started = std.perf.now_ns()
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let now = utc_text_of_ms(now_ms)
+    let home = env_text("USERPROFILE") ?? "."
+    let store = Store.new()
+    let failed: u64 = 0
+
+    failed += read_claude(std.path.join(env_text("CLAUDE_CONFIG_DIR") ?? "$home\\.claude", "projects"), now, mut store)
+    let after_claude = std.perf.now_ns()
+
+    let codex = CodexLimits {}
+    failed += read_codex(env_text("CODEX_HOME") ?? "$home\\.codex", now, mut codex, mut store)
+    let after_codex = std.perf.now_ns()
+
+    let opencode = OpenCodeLimits {}
+    if find_opencode_db(home) is .Some(path) {
+        provide { Sqlite } {
+            read_opencode(path, now_ms, mut opencode, mut store) catch {
+                SqlError { message } => {
+                    std.sys.Stdio.eprintln("$path: $message")
+                    failed += 1
+                }
+            }
+        }
+    }
+    let done = std.perf.now_ns()
+
+    let out = ""
+    if std.sys.Env.arg(0) == .Some("records") {
+        for r in store.records {
+            out.push("${r.key}\t${r.tool}\t${r.provider}\t${r.model}\t${r.session}\t${r.at}\t${counts(r.tokens)}\n")
+        }
+    } else {
+        for r in by_model(store.records) {
+            out.push("model\t${r.tool}\t${r.provider}\t${r.model}\t${r.requests}\t${counts(r.tokens)}\n")
+        }
+        show_limits(opencode.claude, mut out)
+        show_limits(codex.limits, mut out)
+        if opencode.free_until(now_ms) is .Some(ms) { out.push("limit\topencode\tFree models\t100\t${utc_text_of_ms(ms)}\t\n") }
+    }
+    std.sys.Stdio.eprintln("claude ${(after_claude - started) / 1000} us, codex ${(after_codex - after_claude) / 1000} us, opencode ${(done - after_codex) / 1000} us, ${store.records.len()} records, $failed unreadable")
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    if failed > 0 { 1 } else { 0 }
+}

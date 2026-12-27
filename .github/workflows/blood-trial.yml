@@ -1,0 +1,73 @@
+name: Blood trial
+
+# Only on the trial branch: builds the Blood reader and the app's own command-line
+# reader, so both can be run on the same data.
+on:
+  push:
+    branches: [trial/blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blood:
+    runs-on: windows-latest
+    env:
+      BLOOD_VERSION: 0.0.25
+      BLOOD_SHA256: 5A1B0C39C73243F5371D05E60F9F9880255F1D8E3B5069A86C4C77F4BF81B914
+      NO_COLOR: 1
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood
+        run: |
+          $dir = "$env:RUNNER_TEMP\blood"
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:BLOOD_SHA256) { throw 'checksum mismatch' }
+          Expand-Archive $zip $dir
+          $exe = Get-ChildItem $dir -Recurse -Filter blood.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
+          'C:\Program Files\LLVM\bin' | Out-File $env:GITHUB_PATH -Append
+
+      - name: Test
+        working-directory: trial/blood
+        run: |
+          clang --version
+          blood check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          blood test
+          exit $LASTEXITCODE
+
+      - name: Build
+        working-directory: trial/blood
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          blood build usage.main --release -o usage.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "built in $($sw.ElapsedMilliseconds) ms, $((Get-Item usage.exe).Length) bytes"
+          .\usage.exe
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: usage-blood
+          path: trial/blood/usage.exe
+
+  rust:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p aim-cli
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aim-cli
+          path: target/release/aim-cli.exe

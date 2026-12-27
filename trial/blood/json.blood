@@ -1,0 +1,81 @@
+/// Reading JSON that other programs write: a missing or unexpected value is no value, not an error.
+namespace usage
+
+pub fn field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    c.get_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+pub fn int_at(c: std.json.Cursor, key: str) -> Option<i64> {
+    let .Some(v) = field(c, key) else { return .None }
+    (try v.as_i64()).ok()
+}
+
+pub fn int_or_zero(c: std.json.Cursor, key: str) -> i64 { int_at(c, key) ?? 0 }
+
+pub fn num_at(c: std.json.Cursor, key: str) -> Option<f64> {
+    let .Some(v) = field(c, key) else { return .None }
+    (try v.as_f64()).ok()
+}
+
+pub fn text_at(c: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(v) = field(c, key) else { return .None }
+    (try v.as_str()).ok()
+}
+
+pub fn is_object(c: std.json.Cursor) -> bool {
+    let kind = c.kind() catch { std.json.Bad { .. } => return false }
+    kind is .Object
+}
+
+/// Whether `text` is one complete JSON value.
+pub fn is_whole(text: [u8]) -> bool {
+    let c = std.json.Cursor.new(text)
+    try {
+        c.skip_value()?
+        c.at_end()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+const SECOND: i64 = 1_000_000_000
+
+/// The start of the second `ns` falls in, as RFC 3339 text.
+fn second_text(ns: i64) -> str {
+    let part = ns % SECOND
+    let whole = if part < 0 { ns - part - SECOND } else { ns - part }
+    std.time.format_rfc3339(std.time.Timestamp { ns: whole })
+}
+
+/// `raw` in UTC to the second. A time without an offset is read as UTC.
+pub fn utc_text(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if (try std.time.parse_rfc3339(t)) is .Ok(at) { return .Some(second_text(at.ns)) }
+    if (try std.time.parse_rfc3339("${t}Z")) is .Ok(at) { return .Some(second_text(at.ns)) }
+    .None
+}
+
+pub fn utc_text_of_ms(ms: i64) -> str { second_text(ms * 1_000_000) }
+
+pub fn utc_text_of_secs(secs: i64) -> str { second_text(secs * SECOND) }
+
+test "times are written in UTC to the second" {
+    assert utc_text("2026-12-27T10:20:30.987Z") == .Some("2026-12-27T10:20:30Z")
+    assert utc_text("2026-12-27T10:20:30+05:30") == .Some("2026-12-27T04:50:30Z")
+    assert utc_text("2026-12-27T10:20:30.5") == .Some("2026-12-27T10:20:30Z")
+    assert utc_text("yesterday") == .None
+    assert utc_text_of_ms(1_500) == "1970-01-01T00:00:01Z"
+}
+
+test "values of another type are no value" {
+    let c = std.json.Cursor.new("{\"a\":\"x\",\"b\":1.5,\"c\":null,\"d\":7}")
+    assert int_or_zero(c, "a") == 0 && int_or_zero(c, "b") == 0 && int_or_zero(c, "c") == 0
+    assert int_or_zero(c, "d") == 7 && int_or_zero(c, "e") == 0
+    assert text_at(c, "a") == .Some("x") && text_at(c, "d") == .None
+}
+
+test "a cut-off line is not whole" {
+    assert is_whole("{\"a\":[1,2]}")
+    assert !is_whole("{\"a\":[1,2]")
+    assert !is_whole("{} {}")
+}

@@ -1,0 +1,104 @@
+/// Usage records and the rules for storing each request once.
+namespace usage
+
+@derive(Copy, Eq)
+pub struct Tokens {
+    pub input: i64 = 0
+    pub output: i64 = 0
+    pub cache_read: i64 = 0
+    pub cache_write: i64 = 0
+    /// Part of `output`, for providers that report it.
+    pub reasoning: i64 = 0
+}
+
+pub fn Tokens.total(t: Tokens) -> i64 { t.input + t.output + t.cache_read + t.cache_write }
+
+pub fn Tokens.is_empty(t: Tokens) -> bool { t.total() == 0 }
+
+/// The larger of each count, as the app's database keeps them.
+pub fn Tokens.max_each(a: Tokens, b: Tokens) -> Tokens {
+    Tokens {
+        input: std.num.max(a.input, b.input)
+        output: std.num.max(a.output, b.output)
+        cache_read: std.num.max(a.cache_read, b.cache_read)
+        cache_write: std.num.max(a.cache_write, b.cache_write)
+        reasoning: std.num.max(a.reasoning, b.reasoning)
+    }
+}
+
+/// What was used since `old`, never below zero.
+pub fn Tokens.since(new: Tokens, old: Tokens) -> Tokens {
+    Tokens {
+        input: std.num.max(new.input - old.input, 0)
+        output: std.num.max(new.output - old.output, 0)
+        cache_read: std.num.max(new.cache_read - old.cache_read, 0)
+        cache_write: std.num.max(new.cache_write - old.cache_write, 0)
+        reasoning: std.num.max(new.reasoning - old.reasoning, 0)
+    }
+}
+
+/// One request to a model.
+pub struct Record {
+    pub key: str
+    pub tool: str
+    pub provider: str
+    pub model: str
+    pub session: str
+    pub at: str
+    pub tokens: Tokens
+}
+
+/// Records by key. A key seen again keeps the larger counts.
+pub struct Store {
+    priv index: Map<str, u64>
+    pub records: Vec<Record>
+}
+
+pub fn Store.new() -> Store { Store { index: Map.new(), records: [] } }
+
+pub fn Store.add(mut s: Store, move r: Record) {
+    if s.index.lookup(r.key) is .Some(i) {
+        s.records[i].tokens = s.records[i].tokens.max_each(r.tokens)
+        return
+    }
+    s.index.insert(r.key.clone(), s.records.len())
+    s.records.push(move r)
+}
+
+/// Keeps the record with more output, for a reply that is written while it streams.
+pub fn Store.add_longest(mut s: Store, move r: Record) {
+    if s.index.lookup(r.key) is .Some(i) {
+        if r.tokens.output > s.records[i].tokens.output { s.records[i] = move r }
+        return
+    }
+    s.index.insert(r.key.clone(), s.records.len())
+    s.records.push(move r)
+}
+
+/// How much of one limit is used.
+pub struct Limit {
+    pub provider: str
+    pub name: str
+    pub used_percent: f64
+    pub resets_at: str
+    pub observed_at: str
+}
+
+test "a key seen again keeps the larger counts" {
+    let s = Store.new()
+    let r = Record { key: "a", tool: "codex", provider: "openai", model: "m", session: "s", at: "t", tokens: Tokens { input: 5, output: 1 } }
+    s.add(r.clone())
+    s.add(Record { tokens: Tokens { input: 3, output: 9 }, ..r })
+    assert s.records.len() == 1
+    assert s.records[0].tokens == Tokens { input: 5, output: 9 }
+}
+
+test "a streamed reply keeps its longest line" {
+    let s = Store.new()
+    let r = Record { key: "a", tool: "claude-code", provider: "anthropic", model: "m", session: "s", at: "t", tokens: Tokens { input: 5, output: 7 } }
+    s.add_longest(r.clone())
+    s.add_longest(Record { tokens: Tokens { input: 50, output: 7 }, ..r.clone() })
+    assert s.records[0].tokens.input == 5
+    s.add_longest(Record { tokens: Tokens { input: 1, output: 8 }, ..r })
+    assert s.records[0].tokens == Tokens { input: 1, output: 8 }
+}

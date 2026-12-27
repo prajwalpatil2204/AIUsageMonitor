@@ -1,0 +1,10 @@
+Package {
+    name: "usage"
+    version: "0.1.0"
+    entry: "usage.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    ffi: Ffi {
+        symbols: ["sqlite3_*"]
+        windows: Link { libs: ["winsqlite3"] }
+    }
+}
