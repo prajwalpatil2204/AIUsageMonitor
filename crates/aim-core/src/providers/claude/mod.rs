@@ -22,12 +22,14 @@
 //! user can add manually.
 
 use crate::providers::common::fsutil::{collect_files, WalkLimits};
+use crate::providers::common::json::{parse_kept, Keep};
 use crate::providers::common::jsonl::read_jsonl_since;
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
 use crate::quota::{provider_reported_quota, unavailable_quota};
 use crate::types::*;
 use crate::util_time::{normalize_ts, now_utc, parse_ts};
 use chrono::{DateTime, SecondsFormat, Utc};
+use memchr::memmem::Finder;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -90,10 +92,21 @@ pub struct ClaudeUsageEntry {
     pub tokens: TokenCounts,
 }
 
+/// The parts of a transcript line that are used.
+const TRANSCRIPT_FIELDS: Keep = Keep::Fields(&[
+    ("type", Keep::All),
+    ("timestamp", Keep::All),
+    ("sessionId", Keep::All),
+    ("requestId", Keep::All),
+    ("cwd", Keep::All),
+    ("entrypoint", Keep::All),
+    ("message", Keep::Fields(&[("id", Keep::All), ("model", Keep::All), ("usage", Keep::All)])),
+]);
+
 /// Parses a single transcript line. Returns `None` for every line that is not a
 /// billable assistant response (Claude Code writes many other event types).
 pub fn parse_transcript_line(line: &str, fallback_session: &str) -> Option<ClaudeUsageEntry> {
-    let v: Value = serde_json::from_str(line).ok()?;
+    let v = parse_kept(line, TRANSCRIPT_FIELDS).ok()?;
     if v.get("type").and_then(|t| t.as_str()) != Some("assistant") {
         return None;
     }
@@ -428,6 +441,8 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
     let mut entries: HashMap<String, ClaudeUsageEntry> = HashMap::new();
     let mut files_read = 0usize;
     let mut parse_errors = 0usize;
+    // Every line that counts has both; most lines are prompts and tool results.
+    let markers = ["\"assistant\"", "\"usage\""].map(Finder::new);
 
     if projects_exist {
         let files = collect_files(&projects_dir, Some("jsonl"), WalkLimits { max_depth: 4, max_files: 5000 });
@@ -439,33 +454,28 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                 .unwrap_or("unknown-session")
                 .to_string();
             let cursor = ctx.cursor_for(&file);
-            let read = match read_jsonl_since(&file, cursor) {
-                Ok(r) => r,
+            let read = read_jsonl_since(&file, cursor, |line| {
+                if markers.iter().any(|marker| marker.find(line).is_none()) {
+                    return;
+                }
+                let line = String::from_utf8_lossy(line);
+                let Some(entry) = parse_transcript_line(&line, &fallback_session) else { return };
+                match entries.get(&entry.dedupe_key) {
+                    // keep the line with the larger output count (streaming updates)
+                    Some(existing) if existing.tokens.output >= entry.tokens.output => {}
+                    _ => {
+                        entries.insert(entry.dedupe_key.clone(), entry);
+                    }
+                }
+            });
+            match read {
+                Ok(read) => {
+                    result.cursors.push(read.cursor);
+                    parse_errors += read.skipped_too_long;
+                }
                 Err(e) => {
                     parse_errors += 1;
                     tracing::debug!(error = %e, path = %file.display(), "claude transcript unreadable");
-                    continue;
-                }
-            };
-            if let Some(c) = read.cursor.clone() {
-                result.cursors.push(c);
-            }
-            parse_errors += read.skipped_malformed;
-            for line in read.lines {
-                match parse_transcript_line(&line, &fallback_session) {
-                    Some(entry) => {
-                        let key = entry.dedupe_key.clone();
-                        match entries.get(&key) {
-                            // keep the line with the larger output count (streaming updates)
-                            Some(existing) if existing.tokens.output >= entry.tokens.output => {}
-                            _ => {
-                                entries.insert(key, entry);
-                            }
-                        }
-                    }
-                    None => {
-                        // Not an error: most lines are tool results / metadata.
-                    }
                 }
             }
         }

@@ -4,5 +4,7 @@
 
 pub mod fsutil;
 pub mod http;
+pub mod json;
 pub mod jsonl;
+pub mod lines;
 pub mod rollout;

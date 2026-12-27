@@ -10,14 +10,15 @@
 //! * pre-filters lines on raw bytes for the few markers the Codex collector
 //!   cares about (`session_meta`, `turn_context`, `token_count`) before
 //!   allocating a `String`,
-//! * skips lines longer than `jsonl::MAX_LINE_BYTES` instead of buffering them,
+//! * skips lines longer than `lines::MAX_LINE_BYTES` instead of buffering them,
 //! * caps total decompressed bytes read per file at `MAX_DECOMPRESSED_BYTES`,
 //! * ignores an unterminated trailing line in a plain `.jsonl` file (the writer
 //!   may still be appending) but accepts one in a `.jsonl.zst` file (a complete
 //!   compressed frame marks a finished write).
 
 use crate::error::{AimError, Result};
-use crate::providers::common::jsonl::MAX_LINE_BYTES;
+use crate::providers::common::lines::LineSplitter;
+use memchr::memmem::Finder;
 use ruzstd::decoding::StreamingDecoder;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -27,12 +28,12 @@ use std::path::Path;
 pub const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
-const RELEVANT_MARKERS: [&[u8]; 3] = [b"session_meta", b"turn_context", b"token_count"];
+const RELEVANT_MARKERS: [&str; 3] = ["session_meta", "turn_context", "token_count"];
 
 /// Outcome of reading one rollout file.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RolloutReadStats {
-    /// Lines longer than `jsonl::MAX_LINE_BYTES` that were skipped.
+    /// Lines longer than `lines::MAX_LINE_BYTES` that were skipped.
     pub skipped_too_long: usize,
 }
 
@@ -53,8 +54,13 @@ where
         .map(|ext| ext.eq_ignore_ascii_case("zst"))
         .unwrap_or(false);
     let file = File::open(path).map_err(|e| AimError::io(path.to_path_buf(), e))?;
-    let mut reader = BufReader::new(file);
-    let mut lines = LineAssembler::new(&mut on_line);
+    let mut reader = BufReader::with_capacity(READ_CHUNK_BYTES, file);
+    let markers = RELEVANT_MARKERS.map(Finder::new);
+    let mut lines = LineSplitter::new(|line: &[u8]| {
+        if markers.iter().any(|marker| marker.find(line).is_some()) {
+            on_line(String::from_utf8_lossy(line).trim());
+        }
+    });
 
     let mut bytes_seen: u64 = 0;
     let mut hit_cap = false;
@@ -120,7 +126,7 @@ where
                     break;
                 }
                 bytes_seen += n as u64;
-                lines.push_bytes(&chunk[..n]);
+                lines.push(&chunk[..n]);
             }
             if hit_cap {
                 break;
@@ -142,7 +148,7 @@ where
                 let take = available
                     .len()
                     .min((MAX_DECOMPRESSED_BYTES - bytes_seen) as usize);
-                lines.push_bytes(&available[..take]);
+                lines.push(&available[..take]);
                 (take, available.len() > take)
             };
             reader.consume(take);
@@ -185,102 +191,10 @@ fn skip_exact(reader: &mut impl Read, mut remaining: u64, path: &Path) -> Result
     Ok(())
 }
 
-fn has_relevant_marker(line: &[u8]) -> bool {
-    RELEVANT_MARKERS
-        .iter()
-        .any(|marker| line.windows(marker.len()).any(|window| window == *marker))
-}
-
-/// Accumulates raw bytes into bounded lines and forwards relevant ones.
-struct LineAssembler<'a, F: FnMut(&str)> {
-    on_line: &'a mut F,
-    line: Vec<u8>,
-    overlong: bool,
-    pending: bool,
-    skipped_too_long: usize,
-}
-
-impl<'a, F: FnMut(&str)> LineAssembler<'a, F> {
-    fn new(on_line: &'a mut F) -> Self {
-        Self {
-            on_line,
-            line: Vec::new(),
-            overlong: false,
-            pending: false,
-            skipped_too_long: 0,
-        }
-    }
-
-    fn push_bytes(&mut self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            match bytes.iter().position(|&b| b == b'\n') {
-                Some(idx) => {
-                    self.append(&bytes[..idx]);
-                    self.end_line(true);
-                    bytes = &bytes[idx + 1..];
-                }
-                None => {
-                    self.append(bytes);
-                    bytes = &[];
-                }
-            }
-        }
-    }
-
-    fn append(&mut self, part: &[u8]) {
-        if part.is_empty() {
-            return;
-        }
-        self.pending = true;
-        if self.overlong {
-            return;
-        }
-        if self.line.len() + part.len() > MAX_LINE_BYTES {
-            self.overlong = true;
-            self.line.clear();
-            return;
-        }
-        self.line.extend_from_slice(part);
-    }
-
-    fn end_line(&mut self, accept: bool) {
-        let was_pending = self.pending;
-        let was_overlong = self.overlong;
-        self.pending = false;
-        self.overlong = false;
-        if !was_pending || !accept {
-            self.line.clear();
-            return;
-        }
-        if was_overlong {
-            self.skipped_too_long += 1;
-            self.line.clear();
-            return;
-        }
-        if has_relevant_marker(&self.line) {
-            let raw = String::from_utf8_lossy(&self.line).into_owned();
-            let trimmed = raw.trim_end_matches('\r').trim();
-            if !trimmed.is_empty() {
-                (self.on_line)(trimmed);
-            }
-        }
-        self.line.clear();
-    }
-
-    fn finish(&mut self, accept_unterminated: bool) -> usize {
-        if self.pending {
-            self.end_line(accept_unterminated);
-        } else {
-            self.line.clear();
-            self.overlong = false;
-        }
-        self.skipped_too_long
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::common::lines::MAX_LINE_BYTES;
 
     fn collect_lines(path: &Path) -> (Vec<String>, RolloutReadStats) {
         let mut lines = Vec::new();
