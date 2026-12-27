@@ -61,6 +61,24 @@ pub fn lines(layers: &[Vec<f64>], max: Option<f64>) -> Plot {
     Plot { shapes, max }
 }
 
+/// Part of a circle, clockwise from the top, that fills a 100 x 100 box. The
+/// interface moves the path inwards by the width of its line.
+pub fn ring(share: f64) -> String {
+    let share = share.clamp(0.0, 1.0);
+    let mut out = String::new();
+    if share <= 0.0 {
+        return out;
+    }
+    out.push_str("M 50 0");
+    // Two arcs, because one arc cannot describe a full circle.
+    for end in [share / 2.0, share] {
+        let angle = end * std::f64::consts::TAU;
+        let (x, y) = (50.0 + 50.0 * angle.sin(), 50.0 - 50.0 * angle.cos());
+        let _ = write!(out, " A 50 50 0 0 1 {x:.2} {y:.2}");
+    }
+    out
+}
+
 /// Up to `wanted` label positions, evenly spread and always including the last
 /// point. Returns (index, position from 0 to 1).
 pub fn label_positions(count: usize, wanted: usize) -> Vec<(usize, f64)> {
@@ -172,6 +190,15 @@ mod tests {
     fn empty_and_single_readings() {
         assert_eq!(stacked(&[Vec::new()]).shapes[0].line, "");
         assert_eq!(lines(&[vec![50.0]], Some(100.0)).shapes[0].line.matches("500.0").count(), 4);
+    }
+
+    #[test]
+    fn rings_start_at_the_top_and_can_be_full() {
+        assert_eq!(ring(0.0), "");
+        assert_eq!(ring(0.5), "M 50 0 A 50 50 0 0 1 100.00 50.00 A 50 50 0 0 1 50.00 100.00");
+        assert_eq!(ring(1.0).matches('A').count(), 2);
+        assert!(ring(1.0).ends_with("50.00 0.00"), "{}", ring(1.0));
+        assert_eq!(ring(7.0), ring(1.0));
     }
 
     #[test]

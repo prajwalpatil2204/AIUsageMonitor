@@ -53,17 +53,31 @@ pub struct DashboardSummary {
     pub cost_disclaimer: String,
 }
 
-pub fn dashboard_summary(db: &Database) -> Result<DashboardSummary> {
-    let now = chrono::Utc::now();
-    let iso = |d: chrono::DateTime<chrono::Utc>| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    // "Today" starts at the user's local midnight, not at midnight UTC.
-    let today_from = chrono::Local::now()
+fn iso(d: chrono::DateTime<chrono::Utc>) -> String {
+    d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// "Today" starts at the user's local midnight, not at midnight UTC.
+fn start_of_today() -> String {
+    let start = chrono::Local::now()
         .date_naive()
         .and_hms_opt(0, 0, 0)
         .and_then(|midnight| chrono::Local.from_local_datetime(&midnight).earliest())
         .map(|midnight| midnight.with_timezone(&chrono::Utc))
-        .unwrap_or(now - chrono::Duration::hours(24));
-    let today = queries::usage_totals(db, &UsageFilter { from: Some(iso(today_from)), ..Default::default() })?;
+        .unwrap_or(chrono::Utc::now() - chrono::Duration::hours(24));
+    iso(start)
+}
+
+/// Tokens an integration used today.
+pub fn tokens_today(db: &Database, integration_id: &str) -> Result<i64> {
+    let (provider_id, tool_id) = crate::providers::usage_scope(integration_id);
+    let filter = UsageFilter { from: Some(start_of_today()), provider_id, tool_id, ..Default::default() };
+    Ok(queries::usage_totals(db, &filter)?.total_tokens)
+}
+
+pub fn dashboard_summary(db: &Database) -> Result<DashboardSummary> {
+    let now = chrono::Utc::now();
+    let today = queries::usage_totals(db, &UsageFilter { from: Some(start_of_today()), ..Default::default() })?;
     let last_7 = queries::usage_totals(db, &queries::filter_last_days(7))?;
     let last_30 = queries::usage_totals(db, &queries::filter_last_days(30))?;
     let all_time = queries::usage_totals(db, &UsageFilter::default())?;

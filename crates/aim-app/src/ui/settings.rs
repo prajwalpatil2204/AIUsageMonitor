@@ -8,7 +8,7 @@ use crate::format as f;
 use aim_core::db::repo::queries::{AlertConfigRow, SyncHistoryRow};
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
-use aim_core::settings::{AppSettings, MonitorPreference, OverlayAnchor};
+use aim_core::settings::{AppSettings, MonitorPreference, OverlayAnchor, TaskbarPosition};
 use aim_core::types::{AlertKind, Theme};
 use slint::ModelRc;
 
@@ -25,6 +25,9 @@ const ANCHORS: [(OverlayAnchor, &str); 3] = [
 ];
 const MONITORS: [(MonitorPreference, &str); 2] =
     [(MonitorPreference::Primary, "Main monitor"), (MonitorPreference::FollowCursor, "Monitor with the pointer")];
+
+const RING_POSITIONS: [(TaskbarPosition, &str); 2] =
+    [(TaskbarPosition::Auto, "Automatic, where there is room"), (TaskbarPosition::NearClock, "Next to the clock")];
 
 /// Data the sections need besides the settings themselves.
 #[derive(Default)]
@@ -170,14 +173,29 @@ fn overlay(s: &AppSettings, extra: &Extra) -> Columns {
             number("scale", "Size", "", percent(o.scale), (75, 300, 25), "%"),
         ],
     );
-    let mut rows = vec![
+    let rings = card(
+        "Taskbar rings",
+        "One ring for each provider, in the free room of the taskbar. They never cover a button.",
+        vec![
+            toggle("rings", "Show the rings", "", s.taskbar.enabled),
+            toggle("ring-names", "Show names", "Left out when the taskbar has no room for them.", s.taskbar.show_names),
+            choice("ring-position", "Position", &RING_POSITIONS, s.taskbar.position),
+        ],
+    );
+    let look = vec![
         toggle("resets", "Show reset times", "", o.show_reset_times),
         toggle("bars", "Show bars", "", o.show_progress_bars),
     ];
-    rows.extend(extra.providers.iter().map(|p| {
-        toggle(&format!("show:{}", p.provider_id), &p.display_name, "", !o.hidden_providers.contains(&p.provider_id))
-    }));
-    (vec![panel], vec![card("Content", "What the overlay shows.", rows)])
+    let shown = extra
+        .providers
+        .iter()
+        .map(|p| {
+            let on = !o.hidden_providers.contains(&p.provider_id);
+            toggle(&format!("show:{}", p.provider_id), &p.display_name, "", on)
+        })
+        .collect();
+    let content = card("Overlay content", "", look);
+    (vec![rings, panel], vec![content, card("Providers", "Shown in the overlay and as rings.", shown)])
 }
 
 fn notifications(s: &AppSettings) -> Columns {
@@ -358,6 +376,9 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
         ("scale", Value(v)) => s.overlay.scale = *v as f64 / 100.0,
         ("resets", On(on)) => s.overlay.show_reset_times = *on,
         ("bars", On(on)) => s.overlay.show_progress_bars = *on,
+        ("rings", On(on)) => s.taskbar.enabled = *on,
+        ("ring-names", On(on)) => s.taskbar.show_names = *on,
+        ("ring-position", Choice(i)) => s.taskbar.position = RING_POSITIONS[*i].0,
         ("notify", On(on)) => s.notifications.enabled = *on,
         ("cooldown", Value(v)) => s.notifications.cooldown_minutes = *v as i64,
         ("claude-dir", Text(t)) => s.claude_dir_override = folder(t),

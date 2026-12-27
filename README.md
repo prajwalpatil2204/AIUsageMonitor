@@ -2,8 +2,8 @@
 
 A Windows desktop app that shows how much you are using local AI coding tools —
 Claude Code, Codex CLI, OpenCode, Cursor, Windsurf, GitHub Copilot and API
-providers — and how close you are to your subscription quota, with an always-on-top
-overlay, tray icon and threshold alerts.
+providers — and how close you are to your subscription quota, with rings on the
+taskbar, an always-on-top overlay, tray icon and threshold alerts.
 
 **Everything runs locally.** Usage data is read from files and SQLite databases
 the tools already write on your machine; secrets are encrypted with Windows DPAPI;
@@ -26,7 +26,10 @@ nothing is uploaded anywhere.
   per-rule cooldown, delivered as Windows toast notifications.
 - **Overlay** — a small window above the taskbar that never takes the keyboard
   focus and shows what is left of each limit, for the providers you pick.
-- **Tray** — open the dashboard, toggle the overlay, refresh now, start-with-Windows,
+- **Taskbar rings** — one ring for each provider on the taskbar itself, filled by
+  how much of its fullest limit is used. A provider that does not report a limit
+  gets an empty ring and the tokens used today, never a guessed percentage.
+- **Tray** — open the dashboard, toggle the overlay and the rings, refresh now, start-with-Windows,
   and quit.
 
 It is a native app without a browser engine: about 10 MB of memory in the tray,

@@ -14,7 +14,7 @@ use aim_core::types::{Availability, IntegrationState, QuotaRecord, WindowType};
 use aim_core::usage::{DashboardSummary, ModelDirectoryEntry, OpenCodeOverview, SessionDetail};
 use chrono::{DateTime, Utc};
 use slint::{Color, ModelRc, SharedString, VecModel};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 const BLUE: Color = Color::from_rgb_u8(0x3b, 0x63, 0xf6);
 const GREEN: Color = Color::from_rgb_u8(0x14, 0xb8, 0x8a);
@@ -278,6 +278,74 @@ pub fn overlay_blocks(
     let tightest = overview.most_restrictive_provider.as_deref();
     let blocks = shown.iter().map(|b| quota_block(b, tightest == Some(&b.provider_id), now)).collect();
     (model(blocks), message.into())
+}
+
+/// One ring for each provider, in an order that does not change with the usage.
+pub fn rings(
+    overview: &QuotaOverview,
+    hidden: &[String],
+    tokens_today: &HashMap<String, i64>,
+    now: DateTime<Utc>,
+) -> Vec<Ring> {
+    let mut shown: Vec<&ProviderQuotaBlock> =
+        overview.providers.iter().filter(|p| !hidden.contains(&p.provider_id)).collect();
+    shown.sort_by(|a, b| a.provider_name.cmp(&b.provider_name));
+    shown.iter().map(|b| ring(b, tokens_today.get(&b.provider_id).copied().unwrap_or(0), now)).collect()
+}
+
+/// The fullest limit of a provider. Without a current limit the ring stays
+/// empty and the tokens used today are shown instead of a percentage.
+fn ring(b: &ProviderQuotaBlock, tokens_today: i64, now: DateTime<Utc>) -> Ring {
+    let used = |q: &EvaluatedQuota| q.record.used_percent.unwrap_or(0.0);
+    let fullest = b.quotas.iter().filter(|q| is_known(&q.record)).max_by(|x, y| used(x).total_cmp(&used(y)));
+    let mut ring =
+        Ring { id: b.provider_id.as_str().into(), name: b.provider_name.as_str().into(), ..Default::default() };
+    let Some(quota) = fullest else {
+        let tokens = f::tokens(tokens_today);
+        ring.value = f::DASH.into();
+        ring.sub = format!("{tokens} today").into();
+        ring.label = format!("{}: no current limit, {tokens} tokens today", b.provider_name).into();
+        return ring;
+    };
+    let row = quota_row(quota, now);
+    // "100%" is too wide for the ring.
+    let percent = f::percent(Some(used(quota)));
+    ring.value = percent.strip_suffix('%').filter(|n| n.len() > 2).unwrap_or(&percent).into();
+    ring.sub = match quota.record.resets_at.as_deref() {
+        at @ Some(_) if used(quota) >= 100.0 => format!("back in {}", f::countdown_to(at, now)).into(),
+        _ => row.left.clone(),
+    };
+    ring.arc = charts::ring(used(quota) / 100.0).into();
+    ring.tone = row.tone;
+    ring.stale = row.stale;
+    let mut label = format!("{}: {}, {}, {}", b.provider_name, row.main, row.left, row.label);
+    if !row.resets_in.is_empty() {
+        label = format!("{label}, {}", row.resets_in);
+    }
+    ring.label = label.into();
+    ring
+}
+
+/// Every limit of a provider in a few words, for the info box of its ring.
+pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, now: DateTime<Utc>) -> Vec<Fact> {
+    let mut lines: Vec<Fact> = b
+        .quotas
+        .iter()
+        .map(|q| {
+            let row = quota_row(q, now);
+            let value = match (row.used >= 0.0, row.resets_in.is_empty()) {
+                (false, _) => row.main.to_string(),
+                (true, true) => row.left.to_string(),
+                (true, false) => format!("{}, {}", row.left, row.resets_in),
+            };
+            let tone = if matches!(row.tone, Tone::Warn | Tone::Danger) { row.tone } else { Tone::Neutral };
+            Fact { tone, ..fact(&row.label, value) }
+        })
+        .collect();
+    if let Some(tokens) = tokens_today {
+        lines.push(fact("Used today", format!("{} tokens", f::tokens(tokens))));
+    }
+    lines
 }
 
 /// One line for the tray icon, e.g. "Claude Code: 61% left (5-hour limit)".
@@ -1042,6 +1110,45 @@ mod tests {
         assert_eq!(row.resets_in, "");
         let row = quota_row(&evaluated(record("5-hour limit", None, Availability::Unavailable, at)), now);
         assert_eq!(row.main, "Not available");
+    }
+
+    #[test]
+    fn rings_show_the_fullest_limit_or_the_tokens_of_today() {
+        let at = "2026-12-27T11:00:00Z";
+        let ok = Availability::Available;
+        let block = |quotas: Vec<QuotaRecord>| ProviderQuotaBlock {
+            provider_id: "claude".into(),
+            provider_name: "Claude".into(),
+            plan: None,
+            account_label: None,
+            quotas: quotas.into_iter().map(evaluated).collect(),
+            tightest_remaining_percent: None,
+            tightest_label: None,
+            has_provider_reported_data: true,
+            availability_note: None,
+        };
+        let ring_of = |quotas| ring(&block(quotas), 1_500, context().now);
+
+        let shown = ring_of(vec![record("Weekly", Some(17.0), ok, at), record("5-hour limit", Some(31.0), ok, at)]);
+        assert_eq!((shown.value.as_str(), shown.sub.as_str()), ("31%", "69% left"));
+        assert_eq!(shown.label, "Claude: 31% used, 69% left, 5-hour limit, resets in 3h 12m");
+        assert!(!shown.arc.is_empty());
+
+        let free = block(vec![record("Weekly", Some(80.0), ok, at), record("Free models", None, Availability::Unavailable, at)]);
+        let lines: Vec<String> =
+            hint(&free, Some(1_500), context().now).iter().map(|l| format!("{}: {}", l.label, l.value)).collect();
+        assert_eq!(lines, ["Weekly: 20% left, resets in 3h 12m", "Free models: Not available", "Used today: 1.5K tokens"]);
+
+        let full = ring_of(vec![record("Free models", Some(100.0), ok, at)]);
+        assert_eq!((full.value.as_str(), full.sub.as_str(), full.tone), ("100", "back in 3h 12m", Tone::Danger));
+
+        for unknown in [
+            record("Free models", None, Availability::Unavailable, at),
+            record("Weekly", Some(0.0), Availability::Reset, at),
+        ] {
+            let empty = ring_of(vec![unknown]);
+            assert_eq!((empty.value.as_str(), empty.sub.as_str(), empty.arc.as_str()), (f::DASH, "1.5K today", ""));
+        }
     }
 
     #[test]

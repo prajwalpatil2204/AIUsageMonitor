@@ -1,5 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
-import { Page, QuotaBlock, Tone } from "types.slint";
+import { Fact, Page, QuotaBlock, Ring, Tone } from "types.slint";
 import { Actions, Banner, Btn, Icon, Label, Paragraph, QuotaBlockView, Theme } from "widgets.slint";
 import { AlertsPage, AnalyticsPage, App, DashboardPage, ModelsPage, OpenCodePage, ProviderPage, ProvidersPage, SessionsPage, SettingsPage, Views } from "pages.slint";
 
@@ -198,9 +198,157 @@ export component OverlayWindow inherits Window {
     }
 }
 
+component RingView inherits Rectangle {
+    in property <Ring> ring;
+    in property <bool> names;
+    in property <bool> small;
+    /// The taskbar has the accent color, on which a blue ring is hard to see.
+    in property <bool> accent;
+    callback hovered(bool);
+
+    property <length> size: small ? 22px : 30px;
+    property <length> line: small ? 2px : 3px;
+    property <color> ink: ring.tone == Tone.warn || ring.tone == Tone.danger ? Theme.tone(ring.tone)
+        : accent ? Theme.text : Theme.brand;
+
+    accessible-role: button;
+    accessible-label: ring.label;
+    accessible-action-default => { Actions.open-provider(ring.id); }
+
+    border-radius: 5px;
+    background: Theme.text.with-alpha(touch.pressed ? 0.05 : touch.has-hover ? 0.09 : 0);
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: root.names ? 9px : 6px;
+        spacing: 7px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.size;
+                height: root.size;
+                opacity: root.ring.stale ? 0.55 : 1;
+                Rectangle {
+                    border-radius: root.size / 2;
+                    border-width: root.line;
+                    border-color: Theme.text.with-alpha(0.18);
+                }
+                if root.ring.arc != "": Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 100;
+                    viewbox-height: 100;
+                    stroke: root.ink;
+                    stroke-width: root.line;
+                    commands: root.ring.arc;
+                }
+                Text { text: root.ring.value; color: Theme.text; font-size: root.small ? 8px : 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        if root.names: VerticalLayout {
+            alignment: center;
+            if !root.small: Text { text: root.ring.name; color: Theme.text; font-size: 11px; font-weight: 600; }
+            if !root.small: Text { text: root.ring.sub; color: Theme.text.with-alpha(0.72); font-size: 11px; }
+            if root.small: Text { text: root.ring.name + "  " + root.ring.sub; color: Theme.text; font-size: 11px; }
+        }
+    }
+    touch := TouchArea {
+        clicked => { Actions.open-provider(root.ring.id); }
+        changed has-hover => { root.hovered(self.has-hover); }
+    }
+}
+
+/// One ring for each provider, drawn on top of the taskbar. Rust finds the
+/// room for it and decides whether the names fit.
+export component TaskbarWindow inherits Window {
+    title: "AI Usage Monitor rings";
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <bool> dark <=> Theme.dark;
+    in property <bool> accent;
+    in property <bool> names;
+    in property <bool> small;
+    in property <bool> vertical;
+    in property <[Ring]> rings;
+
+    property <length> cell: root.vertical ? 38px : root.small ? 34px : 42px;
+    /// Length along the taskbar, with and without names.
+    out property <length> full-length: measure.preferred-width;
+    out property <length> short-length: root.rings.length * (root.cell + 2px) - 2px;
+    changed full-length => { root.length-changed(); }
+    changed short-length => { root.length-changed(); }
+    callback length-changed();
+    /// Provider id, whether the pointer is on it, and its middle along the taskbar.
+    callback hovered(string, bool, length);
+
+    // Never shown: tells how much room the names need.
+    measure := HorizontalLayout {
+        visible: false;
+        spacing: 2px;
+        for ring in root.rings: RingView { ring: ring; names: true; small: root.small; }
+    }
+    if !root.vertical: HorizontalLayout {
+        padding-top: root.small ? 1px : 4px;
+        padding-bottom: self.padding-top;
+        spacing: 2px;
+        alignment: start;
+        for ring in root.rings: view := RingView {
+            ring: ring;
+            names: root.names;
+            small: root.small;
+            accent: root.accent;
+            hovered(on) => { root.hovered(ring.id, on, view.x + view.width / 2); }
+        }
+    }
+    if root.vertical: VerticalLayout {
+        padding-left: 3px;
+        padding-right: 3px;
+        spacing: 2px;
+        alignment: start;
+        for ring in root.rings: tall := RingView {
+            height: root.cell;
+            ring: ring;
+            accent: root.accent;
+            hovered(on) => { root.hovered(ring.id, on, tall.y + tall.height / 2); }
+        }
+    }
+}
+
+/// Every limit of one provider, shown while the pointer is on its ring.
+export component HintWindow inherits Window {
+    title: "AI Usage Monitor details";
+    no-frame: true;
+    background: Theme.raised;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 12px;
+
+    in property <bool> dark <=> Theme.dark;
+    in property <string> name;
+    in property <[Fact]> lines;
+    out property <length> wanted-width: box.preferred-width;
+    out property <length> wanted-height: box.preferred-height;
+
+    box := VerticalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 4px;
+        Text { text: root.name; color: Theme.text; font-weight: 600; }
+        for line in root.lines: HorizontalLayout {
+            spacing: 18px;
+            Text { text: line.label; color: Theme.muted; horizontal-stretch: 1; }
+            Text { text: line.value; color: line.tone == Tone.neutral ? Theme.text : Theme.tone(line.tone); horizontal-alignment: right; }
+        }
+    }
+}
+
 export component Tray inherits SystemTrayIcon {
     in property <string> summary;
     in property <bool> overlay-visible;
+    in property <bool> rings-visible;
     in property <bool> autostart;
     icon: @image-url("../icons/32x32.png");
     tooltip: summary;
@@ -209,6 +357,7 @@ export component Tray inherits SystemTrayIcon {
     callback open-last();
     clicked => { root.open-last(); }
     callback toggle-overlay();
+    callback toggle-rings();
     callback refresh();
     callback toggle-autostart();
     callback quit();
@@ -216,6 +365,7 @@ export component Tray inherits SystemTrayIcon {
     Menu {
         MenuItem { title: "Open dashboard"; activated => { root.open(Page.dashboard); } }
         MenuItem { title: root.overlay-visible ? "Hide overlay" : "Show overlay"; activated => { root.toggle-overlay(); } }
+        MenuItem { title: root.rings-visible ? "Hide taskbar rings" : "Show taskbar rings"; activated => { root.toggle-rings(); } }
         MenuItem { title: "Collect now"; activated => { root.refresh(); } }
         MenuItem { title: "Settings"; activated => { root.open(Page.settings); } }
         MenuSeparator { }

@@ -2,6 +2,27 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.2.0] — 2026-12-27
+
+### Added
+
+- Rings on the taskbar, one for each provider: how much of its fullest limit is
+  used, its name and what is left. Click a ring to open the details.
+- A provider that does not report a limit, such as OpenCode's free models, gets
+  an empty ring and the tokens used today instead of a guessed percentage. Its
+  ring fills up when the limit is reached and shows when it is back.
+- Point at a ring to see every limit of that provider and when it resets.
+- The rings only use empty room of the taskbar and never cover a button: the left
+  end when the icons are centered, the room next to the clock when they are at
+  the left. When many apps are open the names are left out first. Small, vertical
+  and automatically hidden taskbars of Windows 10 are supported too.
+- Settings > Overlay and the tray menu switch the rings on and off.
+
+### Fixed
+
+- A provider that is switched off disappears from the overlay at once, instead of
+  staying there with its last limits.
+
 ## [1.1.2] — 2026-12-27
 
 ### Fixed
