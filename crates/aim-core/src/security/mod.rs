@@ -158,7 +158,7 @@ pub mod windows_dpapi {
     /// Encrypts `value` with DPAPI and returns base64 ciphertext.
     pub fn protect(value: &str) -> Result<String> {
         use windows::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
-        use windows::Win32::Foundation::LocalFree;
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
 
         let bytes = value.as_bytes();
         let in_blob = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
@@ -168,7 +168,7 @@ pub mod windows_dpapi {
                 .map_err(|e| AimError::Secret(format!("DPAPI encrypt failed: {e}")))?;
             let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
             let encoded = crate::providers::common::http::base64_encode(slice);
-            LocalFree(windows::Win32::Foundation::HLOCAL(out_blob.pbData as *mut core::ffi::c_void));
+            LocalFree(Some(HLOCAL(out_blob.pbData as *mut core::ffi::c_void)));
             Ok(encoded)
         }
     }
@@ -176,7 +176,7 @@ pub mod windows_dpapi {
     /// Decrypts base64 DPAPI ciphertext.
     pub fn unprotect(encoded: &str) -> Option<String> {
         use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
-        use windows::Win32::Foundation::LocalFree;
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
 
         let bytes = base64_decode(encoded)?;
         let in_blob = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
@@ -185,7 +185,7 @@ pub mod windows_dpapi {
             CryptUnprotectData(&in_blob, None, None, None, None, 0, &mut out_blob).ok()?;
             let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
             let s = String::from_utf8_lossy(slice).to_string();
-            LocalFree(windows::Win32::Foundation::HLOCAL(out_blob.pbData as *mut core::ffi::c_void));
+            LocalFree(Some(HLOCAL(out_blob.pbData as *mut core::ffi::c_void)));
             Some(s)
         }
     }
@@ -261,6 +261,31 @@ mod tests {
         s.delete("k").unwrap();
         assert_eq!(s.get("k").unwrap(), None);
         assert!(!s.persistent());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_keys_are_encrypted_and_can_be_read_back() {
+        use windows_dpapi::DpapiSecretStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.dpapi");
+        let store = DpapiSecretStore::new(path.clone());
+        store.set("a", "plain-text-key").unwrap();
+        store.set("b", "schl\u{fc}ssel").unwrap();
+
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(!file.contains("plain-text-key"));
+
+        // A new store reads the file, as after a restart of the app.
+        let reopened = DpapiSecretStore::new(path.clone());
+        assert_eq!(reopened.get("a").unwrap().as_deref(), Some("plain-text-key"));
+        assert_eq!(reopened.get("b").unwrap().as_deref(), Some("schl\u{fc}ssel"));
+
+        reopened.delete("a").unwrap();
+        let reopened = DpapiSecretStore::new(path);
+        assert_eq!(reopened.get("a").unwrap(), None);
+        assert_eq!(reopened.get("b").unwrap().as_deref(), Some("schl\u{fc}ssel"));
     }
 
     #[test]
