@@ -59,10 +59,8 @@ pub struct ResetEvent {
 #[derive(Debug, Clone, Default)]
 pub struct PersistOutcome {
     pub usage_added: usize,
-    pub usage_seen: usize,
     pub quotas_added: usize,
     pub sessions_added: usize,
-    pub models_added: usize,
     pub resets: Vec<ResetEvent>,
 }
 
@@ -164,48 +162,19 @@ pub fn upsert_account(
 // Usage
 // ---------------------------------------------------------------------------
 
-/// Inserts one usage record. Duplicate dedupe keys are merged (a later read of
-/// the same request may carry more complete numbers) instead of duplicated.
-pub fn insert_usage_record(db: &Database, rec: &UsageRecord) -> Result<()> {
-    upsert_usage_record(db, rec).map(|_| ())
-}
-
-/// Inserts a usage record and reports whether it was genuinely new.
-///
-/// Implementation detail: the dedupe key is looked up first so the caller gets
-/// a precise "new vs. already known" answer, which drives the `records_added`
-/// counter in `sync_history` and guarantees no duplicate rows.
+/// Inserts a usage record and reports whether it was genuinely new. A later read
+/// of a known request may carry more complete numbers; those are merged into the
+/// stored row instead of duplicating it.
 pub fn insert_usage_record_counted(db: &Database, rec: &UsageRecord) -> Result<bool> {
-    upsert_usage_record(db, rec)
-}
-
-/// Shared upsert. Returns `true` when the record was newly inserted.
-///
-/// The daily rollup is only bumped for genuinely new rows â€” `INSERT â€¦ ON
-/// CONFLICT DO UPDATE` reports `changes() == 1` even when it merely updated,
-/// which would otherwise count the same request twice. When an update enriches
-/// an existing row (MAX/COALESCE semantics), only the token/cost *deltas* are
-/// applied to the rollup, never an extra request.
-fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
     let key = model_key(rec.provider_id.as_str(), &rec.model_id);
     ensure_model(db, rec.provider_id.as_str(), &rec.model_id, &rec.model_display_name, Some(&rec.timestamp))?;
 
-    let old: Option<(i64, i64, i64, i64, i64, Option<f64>, Option<f64>)> = db
-        .connection()
-        .query_row(
-            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, reported_cost_usd, estimated_cost_usd
-             FROM usage_records WHERE dedupe_key = ?1",
-            [&rec.dedupe_key],
-            |r| {
-                Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
-                ))
-            },
-        )
-        .optional()?;
-
-    if old.is_none() {
+    let known: bool = db.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM usage_records WHERE dedupe_key = ?1)",
+        [&rec.dedupe_key],
+        |r| r.get(0),
+    )?;
+    if !known {
         db.connection().execute(
             "INSERT INTO usage_records(
                 dedupe_key, tool_id, provider_id, model_id, model_key, session_id, request_id, project, ts,
@@ -235,12 +204,9 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
                 rec.via_tool_id.as_ref().map(|t| t.as_str()),
             ],
         )?;
-        refresh_rollup_for(db, rec)?;
         return Ok(true);
     }
 
-    // Known key: enrich the row, then push the delta into the rollup.
-    let (o_in, o_out, o_cr, o_cw, o_re, o_rep, o_est) = old.unwrap();
     db.connection().execute(
         "UPDATE usage_records SET
             input_tokens = MAX(input_tokens, ?1),
@@ -266,126 +232,7 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
             rec.via_tool_id.as_ref().map(|t| t.as_str()),
         ],
     )?;
-    let new: (i64, i64, i64, i64, i64, Option<f64>, Option<f64>) = db
-        .connection()
-        .query_row(
-            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, reported_cost_usd, estimated_cost_usd
-             FROM usage_records WHERE dedupe_key = ?1",
-            [&rec.dedupe_key],
-            |r| {
-                Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
-                ))
-            },
-        )?;
-    bump_rollup(
-        db,
-        rec,
-        0,
-        new.0 - o_in,
-        new.1 - o_out,
-        new.2 - o_cr,
-        new.3 - o_cw,
-        new.4 - o_re,
-        new.5.unwrap_or(0.0) - o_rep.unwrap_or(0.0),
-        new.6.unwrap_or(0.0) - o_est.unwrap_or(0.0),
-    )?;
     Ok(false)
-}
-
-fn bump_rollup(
-    db: &Database,
-    rec: &UsageRecord,
-    requests: i64,
-    d_input: i64,
-    d_output: i64,
-    d_cache_read: i64,
-    d_cache_write: i64,
-    d_reasoning: i64,
-    d_reported: f64,
-    d_estimated: f64,
-) -> Result<()> {
-    let day = match crate::util_time::day_key(&rec.timestamp) {
-        Some(d) => d,
-        None => return Ok(()),
-    };
-    if requests == 0
-        && d_input == 0
-        && d_output == 0
-        && d_cache_read == 0
-        && d_cache_write == 0
-        && d_reasoning == 0
-        && d_reported == 0.0
-        && d_estimated == 0.0
-    {
-        return Ok(());
-    }
-    db.connection().execute(
-        "INSERT INTO daily_rollups(day, tool_id, provider_id, model_id, requests,
-             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-             reported_cost_usd, estimated_cost_usd, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-         ON CONFLICT(day, tool_id, provider_id, model_id) DO UPDATE SET
-            requests = requests + excluded.requests,
-            input_tokens = input_tokens + excluded.input_tokens,
-            output_tokens = output_tokens + excluded.output_tokens,
-            cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-            cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
-            reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
-            reported_cost_usd = reported_cost_usd + excluded.reported_cost_usd,
-            estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
-            updated_at = excluded.updated_at",
-        params![
-            day,
-            rec.tool_id.as_str(),
-            rec.provider_id.as_str(),
-            rec.model_id,
-            requests,
-            d_input,
-            d_output,
-            d_cache_read,
-            d_cache_write,
-            d_reasoning,
-            d_reported,
-            d_estimated,
-            now_utc(),
-        ],
-    )?;
-    Ok(())
-}
-
-fn refresh_rollup_for(db: &Database, rec: &UsageRecord) -> Result<()> {
-    bump_rollup(
-        db,
-        rec,
-        1,
-        rec.tokens.input,
-        rec.tokens.output,
-        rec.tokens.cache_read,
-        rec.tokens.cache_write,
-        rec.tokens.reasoning,
-        rec.reported_cost_usd.unwrap_or(0.0),
-        rec.estimated_cost_usd.unwrap_or(0.0),
-    )
-}
-
-/// Rebuilds `daily_rollups` from scratch (used after imports or restores).
-pub fn rebuild_daily_rollups(db: &Database) -> Result<usize> {
-    let tx = db.connection().unchecked_transaction()?;
-    tx.execute("DELETE FROM daily_rollups", [])?;
-    let n = tx.execute(
-        "INSERT INTO daily_rollups(day, tool_id, provider_id, model_id, requests,
-             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-             reported_cost_usd, estimated_cost_usd, updated_at)
-         SELECT substr(ts, 1, 10) AS day, tool_id, provider_id, model_id, COUNT(*),
-                SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                SUM(reasoning_tokens), SUM(IFNULL(reported_cost_usd, 0)), SUM(IFNULL(estimated_cost_usd, 0)), ?1
-         FROM usage_records GROUP BY day, tool_id, provider_id, model_id",
-        [now_utc()],
-    )?;
-    tx.commit()?;
-    Ok(n)
 }
 
 pub fn upsert_session(db: &Database, s: &UsageSession) -> Result<bool> {
@@ -429,6 +276,33 @@ pub fn merge_session_models(existing_json: &str, new_models: &[String]) -> Vec<S
 // ---------------------------------------------------------------------------
 // Quota
 // ---------------------------------------------------------------------------
+
+/// True when a newer reading of the same window is already stored. Tools move
+/// and rewrite old session files, so an old limit can be read again later.
+pub fn newer_reading_exists(db: &Database, q: &QuotaRecord) -> Result<bool> {
+    let Some(read_at) = q.observed_at.as_deref().and_then(parse_ts) else { return Ok(false) };
+    let wkey = window_key(
+        q.provider_id.as_str(),
+        q.tool_id.as_ref().map(|t| t.as_str()),
+        q.model_id.as_deref(),
+        q.window_type,
+        &q.label,
+    );
+    let stored: Option<String> = db
+        .connection()
+        .query_row(
+            "SELECT observed_at FROM quota_snapshots
+             WHERE window_id = ?1 AND observed_at IS NOT NULL ORDER BY collected_at DESC, id DESC LIMIT 1",
+            [&wkey],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // A stored time in the future comes from a wrong clock and proves nothing.
+    let now = parse_ts(&q.collected_at);
+    Ok(stored
+        .and_then(|s| parse_ts(&s))
+        .is_some_and(|stored| stored > read_at && now.is_none_or(|now| stored <= now)))
+}
 
 /// Persists one quota observation, creating/updating its window and recording a
 /// reset event when the window rolled over.
@@ -665,26 +539,32 @@ pub fn set_integration_config(db: &Database, provider_id: &str, config_json: &st
     Ok(())
 }
 
-pub fn start_sync(db: &Database, provider_id: &str, trigger: &str) -> Result<i64> {
-    db.connection().execute(
-        "INSERT INTO sync_history(provider_id, trigger, started_at) VALUES (?1, ?2, ?3)",
-        params![provider_id, trigger, now_utc()],
-    )?;
-    Ok(db.connection().last_insert_rowid())
-}
-
-pub fn finish_sync(
+/// Records one collection run of a provider. The caller leaves out runs that
+/// neither added anything nor failed.
+pub fn record_sync(
     db: &Database,
-    sync_id: i64,
-    ok: bool,
+    provider_id: &str,
+    trigger: &str,
+    started_at: &str,
+    duration_ms: i64,
     records_added: usize,
     quotas_added: usize,
-    duration_ms: i64,
     error: Option<&str>,
 ) -> Result<()> {
     db.connection().execute(
-        "UPDATE sync_history SET finished_at = ?2, ok = ?3, records_added = ?4, quotas_added = ?5, duration_ms = ?6, error = ?7 WHERE id = ?1",
-        params![sync_id, now_utc(), ok as i64, records_added as i64, quotas_added as i64, duration_ms, error],
+        "INSERT INTO sync_history(provider_id, trigger, started_at, finished_at, ok, records_added, quotas_added, duration_ms, error)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            provider_id,
+            trigger,
+            started_at,
+            now_utc(),
+            error.is_none(),
+            records_added as i64,
+            quotas_added as i64,
+            duration_ms,
+            error
+        ],
     )?;
     Ok(())
 }
@@ -804,12 +684,6 @@ mod tests {
         assert!(!insert_usage_record_counted(&db, &r).unwrap());
         let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM usage_records", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
-        // rollup counted exactly one request
-        let requests: i64 = db
-            .connection()
-            .query_row("SELECT requests FROM daily_rollups WHERE day = '2026-12-25'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(requests, 1);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::notifications::{self, PendingNotification};
 use crate::paths::PathEnv;
 use crate::providers::common::http::HttpClient;
-use crate::providers::{registry, CollectContext, ProviderConfig};
+use crate::providers::{registry, CollectContext, ProviderAdapter, ProviderConfig};
 use crate::quota::{build_overview, QuotaOverview};
 use crate::security::SecretStore;
 use crate::settings::{AppSettings, NotificationSettings};
@@ -19,7 +19,10 @@ use crate::types::*;
 use crate::usage;
 use crate::util_time::now_utc;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// Trigger name of collections started by the file watcher.
@@ -35,7 +38,6 @@ pub struct ProviderRunOutcome {
     pub usage_added: usize,
     pub quotas_added: usize,
     pub sessions_added: usize,
-    pub models_added: usize,
     pub message: Option<String>,
     pub error: Option<String>,
     pub duration_ms: i64,
@@ -52,6 +54,46 @@ pub struct CollectSummary {
     pub notifications: Vec<PendingNotification>,
     pub total_usage_added: usize,
     pub total_quotas_added: usize,
+}
+
+thread_local! {
+    static READER_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True while this thread runs a reader. Its crash is caught and reported as
+/// that provider's error, so a panic hook must not treat it as fatal.
+pub fn reader_running() -> bool {
+    READER_RUNNING.get()
+}
+
+/// Runs one reader. A crash inside it becomes that provider's error and never
+/// stops the other providers or the app.
+fn read_provider(adapter: &dyn ProviderAdapter, ctx: &CollectContext<'_>) -> CollectionResult {
+    READER_RUNNING.set(true);
+    let result = catch_unwind(AssertUnwindSafe(|| adapter.collect(ctx)));
+    READER_RUNNING.set(false);
+    result.unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("no details");
+        tracing::error!(provider = adapter.id(), reason, "reader crashed");
+        CollectionResult {
+            tool_id: adapter.tool_id().to_string(),
+            detected: true,
+            error: Some(format!("The data could not be read: {reason}")),
+            ..Default::default()
+        }
+    })
+}
+
+/// A folder whose changes start a collection of one provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedFolder {
+    pub path: PathBuf,
+    pub provider_id: &'static str,
+    pub recursive: bool,
 }
 
 pub struct Engine<'a> {
@@ -156,6 +198,10 @@ impl<'a> Engine<'a> {
                 if let Some(dir) = &self.settings.claude_dir_override {
                     config.values.insert("claudeDir".into(), dir.clone());
                 }
+                // Claude's limits are read from OpenCode's database.
+                if let Some(dir) = self.config_for(ProviderId::OPENCODE).get("opencodeDir") {
+                    config.values.insert("opencodeDir".into(), dir.to_string());
+                }
             }
             ProviderId::OPENAI_CODEX => {
                 if let Some(dir) = &self.settings.codex_dir_override {
@@ -170,6 +216,26 @@ impl<'a> Engine<'a> {
             _ => {}
         }
         config
+    }
+
+    /// The folders the tools write to, including the ones the user configured.
+    pub fn watched_folders(&self) -> Vec<WatchedFolder> {
+        let configured = |id: &str, key: &str| {
+            self.config_for(id).get(key).map(|raw| crate::paths::expand_tilde(&self.env, raw))
+        };
+        let claude = configured(ProviderId::CLAUDE, "claudeDir").unwrap_or_else(|| self.env.claude_dir());
+        let codex = configured(ProviderId::OPENAI_CODEX, "codexDir").unwrap_or_else(|| self.env.codex_dir());
+        let opencode = configured(ProviderId::OPENCODE, "opencodeDir")
+            .map(|dir| vec![dir])
+            .unwrap_or_else(|| self.env.opencode_dirs());
+        let folder = |path, provider_id, recursive| WatchedFolder { path, provider_id, recursive };
+        let mut out = vec![
+            folder(claude.join("projects"), ProviderId::CLAUDE, true),
+            folder(codex.join("sessions"), ProviderId::OPENAI_CODEX, true),
+            folder(codex.join("archived_sessions"), ProviderId::OPENAI_CODEX, true),
+        ];
+        out.extend(opencode.into_iter().map(|dir| folder(dir, ProviderId::OPENCODE, false)));
+        out
     }
 
     /// Runs every enabled collector once.
@@ -298,7 +364,7 @@ impl<'a> Engine<'a> {
 
     fn run_one(
         &self,
-        adapter: &dyn crate::providers::ProviderAdapter,
+        adapter: &dyn ProviderAdapter,
         ctx: &CollectContext<'_>,
         trigger: &str,
     ) -> Result<(ProviderRunOutcome, Vec<ResetEvent>, Vec<PendingNotification>)> {
@@ -309,13 +375,12 @@ impl<'a> Engine<'a> {
             .find(|r| r.provider_id == provider_id);
         let was_active = previous.as_ref().map(|p| p.state == "active").unwrap_or(false);
 
-        let sync_id = repo::start_sync(self.db, &provider_id, trigger)?;
+        let started_at = now_utc();
         let started = Instant::now();
         let mut pending: Vec<PendingNotification> = Vec::new();
         let mut resets: Vec<ResetEvent> = Vec::new();
 
-        // A collector must never be able to take the application down.
-        let mut result = adapter.collect(ctx);
+        let mut result = read_provider(adapter, ctx);
         result.provider_id = provider_id.clone();
         // One stable name per integration, whatever the collector filled in.
         result.display_name = display_name.clone();
@@ -403,15 +468,22 @@ impl<'a> Engine<'a> {
         }
 
         let duration_ms = started.elapsed().as_millis() as i64;
-        repo::finish_sync(
-            self.db,
-            sync_id,
-            result.error.is_none(),
-            persist.usage_added,
-            persist.quotas_added,
-            duration_ms,
-            result.error.as_deref(),
-        )?;
+        // Most runs find nothing new, and a lasting problem fails every time: only
+        // new data and new failures are worth a row.
+        let known_error = previous.as_ref().and_then(|p| p.last_error.as_deref());
+        let new_failure = result.error.is_some() && result.error.as_deref() != known_error;
+        if persist.usage_added + persist.quotas_added > 0 || new_failure {
+            repo::record_sync(
+                self.db,
+                &provider_id,
+                trigger,
+                &started_at,
+                duration_ms,
+                persist.usage_added,
+                persist.quotas_added,
+                result.error.as_deref(),
+            )?;
+        }
 
         Ok((
             ProviderRunOutcome {
@@ -422,7 +494,6 @@ impl<'a> Engine<'a> {
                 usage_added: persist.usage_added,
                 quotas_added: persist.quotas_added,
                 sessions_added: persist.sessions_added,
-                models_added: persist.models_added,
                 message: result.message.clone(),
                 error: result.error.clone(),
                 duration_ms,
@@ -435,7 +506,7 @@ impl<'a> Engine<'a> {
     /// Writes one collection result into the database (transaction-safe).
     pub fn persist(&self, result: &mut CollectionResult) -> Result<PersistOutcome> {
         let mut outcome = PersistOutcome::default();
-        let tx = self.db.connection().unchecked_transaction()?;
+        let tx = self.db.begin()?;
         repo::ensure_provider(self.db, &result.provider_id, &result.display_name, "subscription")?;
         repo::ensure_tool(self.db, &result.tool_id, &result.display_name)?;
         for model in &result.models {
@@ -465,9 +536,13 @@ impl<'a> Engine<'a> {
             if repo::insert_usage_record_counted(self.db, record)? {
                 outcome.usage_added += 1;
             }
-            outcome.usage_seen += 1;
         }
         for quota in &result.quotas {
+            if repo::newer_reading_exists(self.db, quota)? {
+                // The plan came with the same old reading.
+                result.plan = None;
+                continue;
+            }
             let (added, reset) = repo::insert_quota_snapshot(self.db, quota)?;
             if added {
                 outcome.quotas_added += 1;
@@ -489,11 +564,7 @@ impl<'a> Engine<'a> {
     /// Applies the configured retention policy (never deletes history when the
     /// retention window is 0 / "keep forever").
     pub fn apply_retention(&self) -> Result<(usize, usize, usize)> {
-        let out = repo::queries::apply_retention(self.db, &self.settings.retention)?;
-        if out.0 > 0 {
-            repo::rebuild_daily_rollups(self.db)?;
-        }
-        Ok(out)
+        repo::queries::apply_retention(self.db, &self.settings.retention)
     }
 }
 
@@ -528,7 +599,7 @@ mod tests {
     use super::*;
     use crate::paths::{HostOs, PathEnv};
     use crate::providers::common::http::MockHttpClient;
-    use crate::security::MemorySecretStore;
+    use crate::security::{MemorySecretStore, SecretStore};
     use chrono::TimeZone;
 
     fn engine_fixture<'a>(
@@ -800,5 +871,157 @@ mod tests {
         let names = provider_names();
         assert_eq!(names.get("anthropic").map(|s| s.as_str()), Some("Claude Code"));
         assert!(chrono::Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).single().is_some());
+    }
+
+    /// One Codex reading of the weekly limit, `hours` ago.
+    fn codex_reading(hours: i64, used: i64, plan: &str) -> String {
+        let at = (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let reset = (chrono::Utc::now() + chrono::Duration::days(2)).timestamp();
+        format!(
+            "{{\"timestamp\":\"{at}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{{\"plan_type\":\"{plan}\",\"primary\":{{\"used_percent\":{used},\"window_minutes\":10080,\"resets_at\":{reset}}}}}}}}}\n"
+        )
+    }
+
+    #[test]
+    fn an_archived_codex_file_does_not_replace_the_newest_limit() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".codex").join("sessions");
+        let archive = dir.path().join(".codex").join("archived_sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(sessions.join("rollout-old.jsonl"), codex_reading(48, 10, "free")).unwrap();
+        std::fs::write(sessions.join("rollout-new.jsonl"), codex_reading(1, 90, "plus")).unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap()), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        engine.collect_all("manual").unwrap();
+
+        std::fs::rename(sessions.join("rollout-old.jsonl"), archive.join("rollout-old.jsonl")).unwrap();
+        let second = engine.collect_all("manual").unwrap();
+        assert!(second.notifications.iter().all(|n| !n.title.contains("reset")), "no reset happened");
+        let used = repo::queries::latest_quotas(&db)
+            .unwrap()
+            .into_iter()
+            .find(|q| q.provider_id.as_str() == ProviderId::OPENAI_CODEX)
+            .unwrap()
+            .used_percent;
+        assert_eq!(used, Some(90.0));
+        let rows = repo::queries::list_integrations(&db).unwrap();
+        let codex = rows.iter().find(|r| r.provider_id == ProviderId::OPENAI_CODEX).unwrap();
+        assert_eq!(codex.plan.as_deref(), Some("ChatGPT Plus"));
+    }
+
+    #[test]
+    fn a_growing_openai_day_is_counted_once() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecretStore::new();
+        secrets.set(&crate::security::secret_ref_for(ProviderId::OPENAI_API), "key").unwrap();
+        let day = chrono::Utc::now().timestamp() / 86_400 * 86_400;
+        for tokens in [1000, 2000, 3000] {
+            let body = format!(
+                "{{\"data\":[{{\"start_time\":{day},\"results\":[{{\"model\":\"gpt-5\",\"input_tokens\":{tokens},\"output_tokens\":0}}]}}]}}"
+            );
+            let http = MockHttpClient::new().with_json("https://api.openai.com/v1/organization/usage", 200, &body);
+            let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+            let engine = engine_fixture(&db, env, &http, &secrets);
+            engine.ensure_reference_data().unwrap();
+            engine.collect_provider(ProviderId::OPENAI_API, "manual").unwrap();
+        }
+        let (provider_id, tool_id) = crate::providers::usage_scope(ProviderId::OPENAI_API);
+        let page = repo::queries::UsageFilter { provider_id, tool_id, ..Default::default() };
+        let totals = repo::queries::usage_totals(&db, &page).unwrap();
+        assert_eq!((totals.requests, totals.total_tokens), (1, 3000), "the page of the integration shows it");
+    }
+
+    struct CrashingReader;
+
+    impl ProviderAdapter for CrashingReader {
+        fn id(&self) -> &'static str {
+            ProviderId::CUSTOM
+        }
+        fn display_name(&self) -> &'static str {
+            "Crashing"
+        }
+        fn tool_id(&self) -> &'static str {
+            ToolId::CUSTOM
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+        fn description(&self) -> &'static str {
+            "Crashes on every read"
+        }
+        fn collect(&self, _ctx: &CollectContext<'_>) -> CollectionResult {
+            assert!(reader_running());
+            panic!("bad value")
+        }
+    }
+
+    #[test]
+    fn a_crashing_reader_is_reported_and_a_lasting_failure_recorded_once() {
+        let db = Database::open_in_memory().unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, "/nowhere"), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let cursors = BTreeMap::new();
+        let ctx = CollectContext {
+            env: &engine.env,
+            settings: &engine.settings,
+            config: ProviderConfig::default(),
+            http: &http,
+            secrets: &secrets,
+            now: chrono::Utc::now(),
+            cursors: &cursors,
+        };
+        for _ in 0..3 {
+            let (outcome, _, _) = engine.run_one(&CrashingReader, &ctx, "manual").unwrap();
+            assert_eq!(outcome.state, IntegrationState::Error);
+            assert!(outcome.error.unwrap().contains("bad value"));
+        }
+        assert!(!reader_running());
+        assert_eq!(repo::queries::recent_syncs(&db, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn runs_without_news_are_not_recorded() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".codex").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("rollout-a.jsonl"), codex_reading(1, 40, "plus")).unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap()), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        for _ in 0..3 {
+            engine.collect_all("schedule").unwrap();
+        }
+        let runs = repo::queries::recent_syncs(&db, 100).unwrap();
+        assert_eq!(runs.len(), 1, "only the run that found the limit");
+        assert_eq!((runs[0].provider_id.as_str(), runs[0].quotas_added, runs[0].ok), (ProviderId::OPENAI_CODEX, 1, true));
+    }
+
+    #[test]
+    fn a_configured_folder_is_used_everywhere() {
+        let db = Database::open_in_memory().unwrap();
+        let (http, secrets) = (MockHttpClient::new(), MemorySecretStore::new());
+        let engine = engine_fixture(&db, PathEnv::for_test(HostOs::Linux, "/home/dev"), &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        let paths = |provider: &str| -> Vec<PathBuf> {
+            engine.watched_folders().into_iter().filter(|w| w.provider_id == provider).map(|w| w.path).collect()
+        };
+        assert_eq!(paths(ProviderId::OPENCODE), engine.env.opencode_dirs());
+        assert_eq!(paths(ProviderId::CLAUDE), [engine.env.claude_projects_dir()]);
+
+        repo::set_integration_config(&db, ProviderId::OPENCODE, r#"{"values":{"opencodeDir":"/data/oc"}}"#).unwrap();
+        repo::set_integration_config(&db, ProviderId::CLAUDE, r#"{"values":{"claudeDir":"~/work/claude"}}"#).unwrap();
+        assert_eq!(paths(ProviderId::OPENCODE), [PathBuf::from("/data/oc")]);
+        assert_eq!(paths(ProviderId::CLAUDE), [PathBuf::from("/home/dev/work/claude").join("projects")]);
+        assert_eq!(
+            engine.config_for(ProviderId::CLAUDE).get("opencodeDir"),
+            Some("/data/oc"),
+            "Claude's limits are read from the same folder"
+        );
     }
 }

@@ -74,7 +74,7 @@ pub fn dashboard_summary(db: &Database) -> Result<DashboardSummary> {
     let day_ago = iso(now - chrono::Duration::days(1));
     let active_sessions_24h = sessions
         .iter()
-        .filter(|s| s.last_activity_at.as_deref().map(|t| t >= day_ago.as_str()).unwrap_or(false))
+        .filter(|s| s.requests > 0 && s.last_activity_at.as_deref().map(|t| t >= day_ago.as_str()).unwrap_or(false))
         .count() as i64;
     let models = queries::list_models(db)?;
     let provider_rows = queries::usage_by_provider(db, &UsageFilter::default())?;

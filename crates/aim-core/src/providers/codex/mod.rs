@@ -165,7 +165,9 @@ fn parse_window(v: &Value, event_ts: &str) -> Option<CodexWindow> {
         .or_else(|| {
             v.get("resets_in_seconds")
                 .and_then(|x| x.as_i64())
-                .and_then(|secs| crate::util_time::parse_ts(event_ts).map(|base| (base + chrono::Duration::seconds(secs)).to_rfc3339_opts(SecondsFormat::Secs, true)))
+                .and_then(chrono::TimeDelta::try_seconds)
+                .and_then(|left| crate::util_time::parse_ts(event_ts)?.checked_add_signed(left))
+                .map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true))
         });
     Some(CodexWindow { used_percent, window_minutes, resets_at })
 }
@@ -1128,5 +1130,16 @@ mod tests {
             out.message.as_deref(),
             Some("Read 3 Codex session file(s) (1 changed); 1 new usage record(s)")
         );
+    }
+
+    #[test]
+    fn an_absurd_reset_time_is_ignored() {
+        for secs in [i64::MAX, 9_000_000_000_000_000, -5_000_000_000_000_000] {
+            let line = format!(
+                r#"{{"timestamp":"2026-12-25T11:00:00Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":10,"window_minutes":300,"resets_in_seconds":{secs}}}}}}}}}"#
+            );
+            let window = parse_token_event(&line).unwrap().rate_limits.unwrap().primary.unwrap();
+            assert_eq!((window.used_percent, window.resets_at), (10.0, None));
+        }
     }
 }

@@ -11,7 +11,7 @@
 //! seeded from a small built-in table of public list prices.
 
 use crate::db::Database;
-use crate::error::Result;
+use crate::error::{AimError, Result};
 use crate::models::{bare_model_name, match_key, matches_model_pattern};
 use crate::types::{QuotaSource, TokenCounts};
 use crate::util_time::now_utc;
@@ -151,20 +151,25 @@ pub fn builtin_prices() -> Vec<(&'static str, &'static str, Price)> {
     ]
 }
 
-/// Seeds the built-in prices into `pricing_history` (idempotent).
+/// Writes the built-in prices into `pricing_history` and corrects the ones an
+/// earlier version stored differently. Returns the number of changed prices.
 pub fn seed_builtin_prices(db: &Database) -> Result<usize> {
-    let mut inserted = 0;
+    let mut changed = 0;
     for (pattern, note, price) in builtin_prices() {
-        let changed = db.connection().execute(
+        changed += db.connection().execute(
             "INSERT INTO pricing_history(provider_id, model_pattern, effective_from, input_per_mtok, output_per_mtok,
                  cache_write_per_mtok, cache_read_per_mtok, currency, source, note)
              VALUES ('*', ?1, ?2, ?3, ?4, ?5, ?6, 'USD', 'builtin', ?7)
-             ON CONFLICT(provider_id, model_pattern, effective_from) DO NOTHING",
+             ON CONFLICT(provider_id, model_pattern, effective_from) DO UPDATE SET
+                 input_per_mtok = excluded.input_per_mtok, output_per_mtok = excluded.output_per_mtok,
+                 cache_write_per_mtok = excluded.cache_write_per_mtok, cache_read_per_mtok = excluded.cache_read_per_mtok
+             WHERE source = 'builtin'
+               AND (input_per_mtok, output_per_mtok, cache_write_per_mtok, cache_read_per_mtok)
+                <> (excluded.input_per_mtok, excluded.output_per_mtok, excluded.cache_write_per_mtok, excluded.cache_read_per_mtok)",
             params![pattern, BUILTIN_PRICE_DATE, price.input_per_mtok, price.output_per_mtok, price.cache_write_per_mtok, price.cache_read_per_mtok, note],
         )?;
-        inserted += changed;
     }
-    Ok(inserted)
+    Ok(changed)
 }
 
 /// Resolves the price for a model at a point in time.
@@ -286,6 +291,11 @@ pub fn estimate_cost(
 
 /// Adds or replaces a user-defined price. It applies to all recorded usage.
 pub fn upsert_user_price(db: &Database, provider_id: &str, model_pattern: &str, price: Price) -> Result<()> {
+    let model_pattern = model_pattern.trim();
+    if model_pattern.is_empty() {
+        // An empty name is part of every model name.
+        return Err(AimError::InvalidData("the model name is empty".into()));
+    }
     db.connection().execute(
         "DELETE FROM pricing_history WHERE source = 'user' AND provider_id = ?1 AND model_pattern = ?2",
         params![provider_id, model_pattern],
@@ -349,9 +359,9 @@ pub fn delete_price(db: &Database, id: i64) -> Result<()> {
 /// Recomputes `estimated_cost_usd` and `cost_source` for every usage record
 /// without a positive reported cost, using the same rules as
 /// `usage::enrich` (no estimate when the model has no price or no tokens).
-/// Then rebuilds the daily rollups. Returns the number of records examined.
+/// Returns the number of records examined.
 pub fn reprice_usage(db: &Database) -> Result<usize> {
-    let tx = db.connection().unchecked_transaction()?;
+    let tx = db.begin()?;
     let rows: Vec<(i64, String, String, String, i64, i64, i64, i64, i64)> = {
         let mut stmt = tx.prepare(
             "SELECT id, provider_id, model_id, ts, input_tokens, output_tokens, cache_read_tokens,
@@ -444,21 +454,7 @@ pub fn reprice_usage(db: &Database) -> Result<usize> {
         updated += 1;
     }
     tx.commit()?;
-    crate::db::repo::rebuild_daily_rollups(db)?;
     Ok(updated)
-}
-
-/// Formats a USD amount for display; keeps small amounts readable.
-pub fn format_usd(amount: f64) -> String {
-    if amount == 0.0 {
-        "$0.00".to_string()
-    } else if amount < 0.01 {
-        format!("${amount:.4}")
-    } else if amount < 1000.0 {
-        format!("${amount:.2}")
-    } else {
-        format!("${amount:.0}")
-    }
 }
 
 #[cfg(test)]
@@ -606,10 +602,22 @@ mod tests {
     }
 
     #[test]
-    fn formats_amounts() {
-        assert_eq!(format_usd(0.0), "$0.00");
-        assert_eq!(format_usd(0.0034), "$0.0034");
-        assert_eq!(format_usd(12.345), "$12.35");
-        assert_eq!(format_usd(1500.0), "$1500");
+    fn corrected_builtin_prices_replace_the_stored_ones() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(seed_builtin_prices(&db).unwrap() > 0);
+        assert_eq!(seed_builtin_prices(&db).unwrap(), 0, "nothing to correct");
+        db.connection().execute("UPDATE pricing_history SET input_per_mtok = 99 WHERE model_pattern = 'gpt-5'", []).unwrap();
+        assert_eq!(seed_builtin_prices(&db).unwrap(), 1);
+        let price = resolve_price(&db, "openai", "gpt-5", None).unwrap().unwrap().price;
+        assert_eq!(price.input_per_mtok, 1.25);
+    }
+
+    #[test]
+    fn a_price_needs_a_model_name() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(upsert_user_price(&db, "*", "  ", Price::usd(7.0, 7.0, 7.0, 7.0)).is_err());
+        upsert_user_price(&db, "*", " my-model ", Price::usd(7.0, 7.0, 7.0, 7.0)).unwrap();
+        assert!(resolve_price(&db, "x", "my-model", None).unwrap().is_some());
+        assert!(resolve_price(&db, "x", "other", None).unwrap().is_none());
     }
 }

@@ -12,7 +12,7 @@
 //! pricing/     cost engine    — API-equivalent estimates from list prices
 //! notifications/ alert engine — thresholds, resets, disconnects, failures, staleness
 //! db/          SQLite persistence, versioned migrations, repositories
-//! scheduler/   polling policy, single-flight, backoff, debounce
+//! scheduler/   polling interval, single-flight, debounce
 //! security/    secret storage (DPAPI on Windows) + redaction
 //! engine.rs    collect → normalise → persist → alert orchestration
 //! ```

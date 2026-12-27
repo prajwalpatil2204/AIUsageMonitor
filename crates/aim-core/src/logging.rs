@@ -36,14 +36,6 @@ impl RedactionWriter {
     pub fn path(&self) -> &Path {
         &self.path
     }
-
-    pub fn write_line(&self, line: &str) {
-        let clean = redact(line);
-        if let Ok(mut f) = self.inner.lock() {
-            let _ = writeln!(f, "{clean}");
-            let _ = f.flush();
-        }
-    }
 }
 
 impl Write for RedactionWriter {
@@ -102,9 +94,9 @@ mod tests {
     fn redacts_secrets_before_writing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.log");
-        let w = RedactionWriter::new(&path).unwrap();
-        w.write_line("Authorization: Bearer sk-supersecrettoken failed");
-        w.write_line("normal line");
+        let mut w = RedactionWriter::new(&path).unwrap();
+        writeln!(w, "Authorization: Bearer sk-supersecrettoken failed").unwrap();
+        writeln!(w, "normal line").unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(!content.contains("sk-supersecrettoken"));
         assert!(content.contains("normal line"));
@@ -114,8 +106,8 @@ mod tests {
     fn creates_nested_log_directory() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("logs").join("deep").join("a.log");
-        let w = RedactionWriter::new(&path).unwrap();
-        w.write_line("hello");
+        let mut w = RedactionWriter::new(&path).unwrap();
+        writeln!(w, "hello").unwrap();
         assert!(path.exists());
     }
 }

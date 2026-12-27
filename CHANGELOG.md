@@ -2,6 +2,34 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.1.1] — 2026-12-27
+
+### Fixed
+
+- An old Codex session that is archived no longer replaces the newest limit or
+  announces a reset that did not happen.
+- OpenAI API and Cursor usage is counted once. Rows that were stored repeatedly
+  are removed. The OpenAI API page shows its usage instead of 0.
+- A setting that is missing after an update no longer resets all the others.
+- "Restore a backup" refuses files that are not a backup of this app, and
+  backups made by a newer version.
+- A file that a reader cannot handle shows up as an error of that provider and
+  no longer stops the others.
+- Pages stay usable while the app waits for a web service.
+- A custom OpenCode folder is also used for Claude's limits, and custom folders
+  are watched for changes.
+- Corrected built-in prices reach existing installations.
+- "Sessions, 24 hours" no longer counts sessions without requests.
+- A price needs a model name.
+- Uninstalling also removes "Start with Windows".
+
+### Changed
+
+- "Recent collections" lists only runs that found something new or failed, so
+  the database stops growing with empty rows.
+- Large Claude Code files are no longer read a second time to count their lines.
+- Removed unused code, settings and the daily totals table.
+
 ## [1.1.0] — 2026-12-27
 
 ### Changed

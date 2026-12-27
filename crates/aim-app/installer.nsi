@@ -1,12 +1,12 @@
 ; AI Usage Monitor — NSIS installer (per-user)
-; Build:  makensis -DVERSION=1.1.0 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons>
+; Build:  makensis -DVERSION=1.1.1 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons>
 ;          -DOUT_DIR=<abs out> crates/aim-app/installer.nsi
 
 Unicode true
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "1.1.0"
+  !define VERSION "1.1.1"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..${PATH_SEP}..${PATH_SEP}target${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"
@@ -113,4 +113,8 @@ Section "Uninstall"
   Delete "$DESKTOP\${APPNAME}.lnk"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
   DeleteRegKey HKCU "Software\${APPNAME}"
+  ; Written by the app itself: "Start with Windows" and notifications
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${APPNAME}"
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\PrajwalPatil.AIUsageMonitor"
 SectionEnd

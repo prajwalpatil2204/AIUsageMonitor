@@ -991,6 +991,11 @@ impl Ui {
             self.show_notice("Prices must be numbers of 0 or more, for example 2.5", Tone::Danger);
             return false;
         };
+        let (pattern, provider) = (pattern.trim(), provider.trim());
+        if pattern.is_empty() {
+            self.show_notice("Enter the name of the model, or a part of it", Tone::Danger);
+            return false;
+        }
         let price = PriceRow {
             id: 0,
             provider_id: if provider.is_empty() { "*".into() } else { provider.into() },

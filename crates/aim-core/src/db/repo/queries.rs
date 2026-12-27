@@ -102,17 +102,6 @@ pub struct TimeSeriesPoint {
     pub reported_cost_usd: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelSeries {
-    pub key: String,
-    pub label: String,
-    pub provider_id: String,
-    pub points: Vec<TimeSeriesPoint>,
-    pub total_tokens: i64,
-    pub estimated_cost_usd: f64,
-}
-
 /// Scope filter shared by the aggregation queries.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -495,27 +484,6 @@ pub fn usage_series(db: &Database, filter: &UsageFilter, bucket: &str) -> Result
     ))
 }
 
-/// Per-model series, used by the stacked charts on the Analytics page.
-pub fn usage_series_by_model(db: &Database, filter: &UsageFilter, bucket: &str, limit: usize) -> Result<Vec<ModelSeries>> {
-    let models = usage_by_model(db, filter)?;
-    let mut out = Vec::new();
-    for m in models.into_iter().take(limit.max(1)) {
-        let mut f = filter.clone();
-        f.provider_id = Some(m.provider_id.clone());
-        f.model_id = Some(m.model_id.clone());
-        let points = usage_series(db, &f, bucket)?;
-        out.push(ModelSeries {
-            key: format!("{}|{}", m.provider_id, m.model_id),
-            label: m.display_name.clone(),
-            provider_id: m.provider_id.clone(),
-            total_tokens: m.total_tokens,
-            estimated_cost_usd: m.estimated_cost_usd,
-            points,
-        });
-    }
-    Ok(out)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRow {
@@ -888,52 +856,6 @@ pub fn delete_alert_config(db: &Database, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reset history for one provider, newest first.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResetHistoryRow {
-    pub provider_id: String,
-    pub label: String,
-    pub previous_resets_at: Option<String>,
-    pub new_resets_at: Option<String>,
-    pub used_before: Option<f64>,
-    pub detected_at: String,
-}
-
-pub fn reset_history(db: &Database, provider_id: Option<&str>, limit: i64) -> Result<Vec<ResetHistoryRow>> {
-    let sql = "SELECT r.provider_id, IFNULL(w.label, ''), r.previous_resets_at, r.new_resets_at, r.used_before, r.detected_at
-               FROM reset_history r LEFT JOIN quota_windows w ON w.id = r.window_id";
-    let mut out = Vec::new();
-    match provider_id {
-        Some(p) => {
-            let mut stmt = db.connection().prepare(&format!("{sql} WHERE r.provider_id = ?1 ORDER BY r.detected_at DESC LIMIT ?2"))?;
-            let rows = stmt.query_map(params![p, limit], map_reset_row)?;
-            for r in rows {
-                out.push(r?);
-            }
-        }
-        None => {
-            let mut stmt = db.connection().prepare(&format!("{sql} ORDER BY r.detected_at DESC LIMIT ?1"))?;
-            let rows = stmt.query_map(params![limit], map_reset_row)?;
-            for r in rows {
-                out.push(r?);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn map_reset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ResetHistoryRow> {
-    Ok(ResetHistoryRow {
-        provider_id: r.get(0)?,
-        label: r.get(1)?,
-        previous_resets_at: r.get(2)?,
-        new_resets_at: r.get(3)?,
-        used_before: r.get(4)?,
-        detected_at: r.get(5)?,
-    })
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredModel {
@@ -1006,21 +928,6 @@ pub fn filter_last_days(days: i64) -> UsageFilter {
     let now = chrono::Utc::now();
     let from = (now - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     UsageFilter { from: Some(from), ..Default::default() }
-}
-
-/// Guard used by callers that accept a user-supplied range.
-pub fn sanitize_filter(mut f: UsageFilter) -> UsageFilter {
-    if let Some(from) = &f.from {
-        if parse_ts(from).is_none() {
-            f.from = None;
-        }
-    }
-    if let Some(to) = &f.to {
-        if parse_ts(to).is_none() {
-            f.to = None;
-        }
-    }
-    f
 }
 
 /// Latest successful collection timestamp across providers.

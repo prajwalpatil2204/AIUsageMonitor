@@ -182,7 +182,9 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                     continue;
                 }
                 result.usage.push(UsageRecord {
-                    dedupe_key: format!("openai-api:{}:{}:{}", b.start_time, model_id, b.input_tokens + b.output_tokens),
+                    // The totals of the current day keep growing, so they are
+                    // not part of the key: a later read updates the same row.
+                    dedupe_key: format!("openai-api:{}:{model_id}", b.start_time),
                     tool_id: ToolId::new(TOOL_ID),
                     provider_id: ProviderId::new("openai"),
                     model_id: model_id.clone(),

@@ -34,8 +34,6 @@ const RELEVANT_MARKERS: [&[u8]; 3] = [b"session_meta", b"turn_context", b"token_
 pub struct RolloutReadStats {
     /// Lines longer than `jsonl::MAX_LINE_BYTES` that were skipped.
     pub skipped_too_long: usize,
-    /// True when reading stopped early because `MAX_DECOMPRESSED_BYTES` was reached.
-    pub hit_byte_cap: bool,
 }
 
 /// Streams a Codex rollout file (`.jsonl` or `.jsonl.zst`), calling `on_line`
@@ -164,7 +162,7 @@ where
             "codex rollout exceeded the decompressed byte cap; stopped reading"
         );
     }
-    Ok(RolloutReadStats { skipped_too_long, hit_byte_cap: hit_cap })
+    Ok(RolloutReadStats { skipped_too_long })
 }
 
 /// Discards exactly `remaining` bytes from `reader`; a short read is reported

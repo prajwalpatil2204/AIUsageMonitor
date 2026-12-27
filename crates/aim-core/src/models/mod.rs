@@ -13,11 +13,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Canonical registry key for a model.
-pub fn registry_key(provider_id: &str, model_id: &str) -> String {
-    format!("{provider_id}|{model_id}")
-}
-
 /// Normalises a raw identifier only for *matching* (pricing, family detection).
 /// The original string is what gets stored and displayed in tooltips.
 pub fn match_key(model_id: &str) -> String {
@@ -30,13 +25,6 @@ pub fn match_key(model_id: &str) -> String {
         }
     }
     s
-}
-
-/// The routing prefix of a model id, when it has one. OpenRouter uses
-/// `vendor/model`; OpenCode forwards whatever the provider uses.
-pub fn vendor_prefix(model_id: &str) -> Option<String> {
-    let trimmed = model_id.trim();
-    trimmed.split_once('/').map(|(v, _)| v.to_string()).filter(|v| !v.is_empty())
 }
 
 /// The part of the id after the routing prefix, e.g. `deepseek-v3` for
@@ -344,8 +332,6 @@ mod tests {
     fn original_identifier_is_never_rewritten() {
         let id = "anthropic/claude-3.7-sonnet:beta";
         assert_eq!(bare_model_name(id), "claude-3.7-sonnet");
-        assert_eq!(vendor_prefix(id).as_deref(), Some("anthropic"));
-        assert_eq!(registry_key("openrouter", id), format!("openrouter|{id}"));
     }
 
     #[test]
@@ -354,11 +340,6 @@ mod tests {
         assert_eq!(family_of("deepseek/deepseek-chat"), "deepseek");
         assert_eq!(family_of("qwen/qwen3-coder"), "qwen");
         assert_eq!(family_of("mystery-model"), "other");
-    }
-
-    #[test]
-    fn same_model_id_under_two_providers_stays_two_models() {
-        assert_ne!(registry_key("openrouter", "gpt-5"), registry_key("openai", "gpt-5"));
     }
 
     #[test]

@@ -123,6 +123,7 @@ pub fn section(index: i32, s: &AppSettings, status: &MonitorStatus, extra: &Extr
         view.table = views::price_table(&extra.prices, pages);
     } else if index == ABOUT {
         view.table_title = "Recent collections".into();
+        view.table_note = "Only collections that found something new or failed are listed.".into();
         view.table = views::sync_table(&extra.syncs, pages);
     }
     view

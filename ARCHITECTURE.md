@@ -22,12 +22,12 @@ aim-core
 | --- | --- |
 | `providers/` | One adapter per tool/API. Each adapter turns raw local data (JSONL transcripts, SQLite, REST) into a `CollectionResult`: usage records, sessions, models, quota records, integration state. Adapters never touch the database. |
 | `engine.rs` | Orchestrates a collection pass: runs every enabled adapter, persists results, drives notifications, applies retention, builds the quota overview. Owns single-flight semantics. |
-| `db/` | SQLite access: `migrations/` (0001 schema, 0002 indexes/rollups), `repo/` (insert/upsert with dedupe, daily rollups, queries for every page). |
+| `db/` | SQLite access: `migrations/` (applied once, in order), `repo/` (insert/upsert with dedupe, queries for every page). |
 | `quota/` | Record builders (`provider_reported_quota`, …), evaluation (freshness, staleness, reset detection), the overview builder that groups by provider and flags the tightest window. |
 | `pricing/` | Local price table (editable) and API-equivalent cost estimation. Unknown models are marked, never guessed. |
 | `notifications/` | Pure builders for threshold/reset/disconnect/failure/stale notifications + persistence with dedupe keys; the shell only delivers them. |
-| `scheduler/` | `Schedule` (interval clamping, exponential backoff after failures), `SingleFlight`, `Debouncer`, path→provider mapping for the watcher. |
-| `security/` | `SecretStore` trait; DPAPI-backed store on Windows (user scope), in-memory store elsewhere; `redact()`/`redact_json()` used by logging. |
+| `scheduler/` | `Schedule` (interval clamping), `SingleFlight`, `Debouncer`. |
+| `security/` | `SecretStore` trait; DPAPI-backed store on Windows (user scope), in-memory store elsewhere; `redact()` used by logging. |
 | `logging.rs` | Rolling log (5 MB × few files) behind a redaction writer. |
 | `models/` | Model id → readable display name, family, registry keys, vendor prefixes. Original identifiers are never rewritten. |
 | `paths.rs` | Every filesystem location the app uses, derived from `PathEnv` (home dirs overridable for tests). |
@@ -41,7 +41,7 @@ aim-core
    (paths, settings, config, HTTP client, secret store, now, cursors) and returns
    records + detected state + notes. A failing adapter becomes an explicit error
    state, never a fabricated number.
-4. The engine persists usage (dedupe key upsert + daily rollup bump), sessions,
+4. The engine persists usage (dedupe key upsert), sessions,
    models and quota snapshots; detects window resets; builds notifications.
 5. `CollectSummary` (records/quota added, errors, timings) goes to sync history
    and the UI status bar.

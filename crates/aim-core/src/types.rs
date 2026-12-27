@@ -185,10 +185,6 @@ impl QuotaSource {
             _ => QuotaSource::Unavailable,
         }
     }
-
-    pub fn is_authoritative(&self) -> bool {
-        matches!(self, QuotaSource::ProviderReported)
-    }
 }
 
 /// Whether a quota record currently carries usable data.
@@ -361,30 +357,6 @@ pub struct UsageSession {
     /// Distinct model ids seen in this session, most recent last. Model changes
     /// inside one session are preserved, not collapsed.
     pub models: Vec<String>,
-}
-
-/// Health of one integration, shown on the Providers page.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderStatus {
-    pub provider_id: ProviderId,
-    pub display_name: String,
-    pub tool_id: ToolId,
-    pub enabled: bool,
-    /// Whether local data / credentials were found.
-    pub detected: bool,
-    pub collecting: bool,
-    pub last_success_at: Option<String>,
-    pub last_attempt_at: Option<String>,
-    pub last_error: Option<String>,
-    /// Data locations that were inspected (for diagnostics, no secrets).
-    pub sources: Vec<String>,
-    pub plan: Option<String>,
-    pub account_label: Option<String>,
-    pub capabilities: ProviderCapabilities,
-    pub records_collected: i64,
-    pub status: IntegrationState,
-    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

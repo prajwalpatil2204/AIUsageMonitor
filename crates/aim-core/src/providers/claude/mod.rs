@@ -452,7 +452,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             }
             parse_errors += read.skipped_malformed;
             for line in read.lines {
-                match parse_transcript_line(&line.line, &fallback_session) {
+                match parse_transcript_line(&line, &fallback_session) {
                     Some(entry) => {
                         let key = entry.dedupe_key.clone();
                         match entries.get(&key) {

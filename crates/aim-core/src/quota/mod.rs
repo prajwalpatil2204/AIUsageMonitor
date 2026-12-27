@@ -347,34 +347,6 @@ pub fn local_consumption(db: &Database, provider_id: &str, now: DateTime<Utc>) -
     Ok(out)
 }
 
-/// True when a window type can be attributed to a specific model.
-///
-/// Requirement: where quota cannot be attributed to an individual model, the UI
-/// must show provider-level quota instead. Only model-scoped windows reported
-/// by a provider are treated as model attributable.
-pub fn quota_is_model_attributable(q: &QuotaRecord) -> bool {
-    q.model_id.is_some() && matches!(q.window_type, WindowType::ModelSpecific)
-}
-
-/// Percentage used in the current five-hour block for a provider, when the
-/// provider did **not** report it. Returns `None` unless a validated,
-/// provider-specific calculation exists — which today it does not for
-/// subscription plans, so this deliberately returns `None` and callers show
-/// "not available" instead of a fabricated number.
-pub fn locally_estimated_quota_percent(_provider_id: &str, _window: WindowType) -> Option<f64> {
-    None
-}
-
-/// Human description of a source, used in the UI tooltip and in exports.
-pub fn describe_source(source: QuotaSource) -> &'static str {
-    match source {
-        QuotaSource::ProviderReported => "Reported by the provider",
-        QuotaSource::LocallyEstimated => "Estimated locally from provider-reported limits",
-        QuotaSource::ApiEquivalentCost => "API-equivalent cost estimate (not your subscription bill)",
-        QuotaSource::Unavailable => "Not available from this provider",
-    }
-}
-
 /// Convenience: builds an "unavailable" record so the UI can render an explicit
 /// empty state instead of hiding a provider.
 pub fn unavailable_quota(
@@ -619,22 +591,6 @@ mod tests {
         assert!(ov.most_restrictive_provider.is_none());
         assert!(ov.most_restrictive_remaining_percent.is_none());
         assert_eq!(ov.providers[0].tightest_remaining_percent, None);
-    }
-
-    #[test]
-    fn locally_estimated_quota_percent_is_never_invented() {
-        assert_eq!(locally_estimated_quota_percent("anthropic", WindowType::FiveHour), None);
-        assert_eq!(locally_estimated_quota_percent("openai-codex", WindowType::Weekly), None);
-    }
-
-    #[test]
-    fn model_attribution_requires_model_specific_window() {
-        let mut q = quota("anthropic", "Opus", WindowType::ModelSpecific, Some(10.0), None);
-        assert!(!quota_is_model_attributable(&q), "no model id yet");
-        q.model_id = Some("claude-opus-4-5".into());
-        assert!(quota_is_model_attributable(&q));
-        let provider_level = quota("anthropic", "Weekly", WindowType::Weekly, Some(10.0), None);
-        assert!(!quota_is_model_attributable(&provider_level));
     }
 
     #[test]

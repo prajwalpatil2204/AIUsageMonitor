@@ -4,16 +4,16 @@
 
 use crate::win;
 use aim_core::db::Database;
-use aim_core::engine::{CollectSummary, Engine, MonitorStatus, TRIGGER_FILE_CHANGE};
+use aim_core::engine::{CollectSummary, Engine, MonitorStatus, WatchedFolder, TRIGGER_FILE_CHANGE};
 use aim_core::paths::PathEnv;
 use aim_core::providers::common::http::UreqClient;
-use aim_core::scheduler::{provider_for_path, Debouncer, Schedule, SingleFlight};
+use aim_core::scheduler::{Debouncer, Schedule, SingleFlight};
 use aim_core::security::SecretStore;
 use aim_core::settings::AppSettings;
-use aim_core::{AimError, Result};
+use aim_core::Result;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Status of the last and next collection run.
@@ -23,14 +23,15 @@ pub struct MonitorShared {
     pub last_run_duration_ms: Option<i64>,
     pub last_error: Option<String>,
     pub next_run_at: Option<String>,
-    pub collecting: bool,
     pub collecting_providers: Vec<String>,
     pub providers_active: usize,
     pub providers_total: usize,
 }
 
 pub struct AppState {
+    /// The connection of the pages. A collection opens its own.
     pub db: Mutex<Database>,
+    pub db_path: PathBuf,
     pub env: PathEnv,
     pub http: UreqClient,
     pub secrets: Arc<dyn SecretStore>,
@@ -43,7 +44,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn lock_db(&self) -> Result<MutexGuard<'_, Database>> {
-        self.db.lock().map_err(|_| AimError::InvalidData("database lock poisoned".into()))
+        // A crash elsewhere rolls its transaction back, so the connection stays usable.
+        Ok(self.db.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub fn settings(&self) -> AppSettings {
@@ -63,7 +65,7 @@ pub fn monitor_status(state: &AppState, db: &Database, settings: &AppSettings) -
     let m = guard.as_deref().unwrap_or(&fallback);
     MonitorStatus {
         running: true,
-        collecting: m.collecting,
+        collecting: state.single_flight.is_running(),
         last_run_at: m.last_run_at.clone(),
         last_run_duration_ms: m.last_run_duration_ms,
         last_error: m.last_error.clone(),
@@ -94,11 +96,10 @@ fn empty_summary(trigger: String) -> CollectSummary {
 /// Runs one collection pass (all providers, or one provider). Concurrent
 /// triggers collapse into one run instead of stacking up.
 pub fn run_collection(state: &AppState, trigger: &str, only_provider: Option<&str>) -> Result<CollectSummary> {
-    if !state.single_flight.try_acquire() {
+    let Some(running) = state.single_flight.try_start() else {
         return Ok(empty_summary(format!("{trigger} (already running)")));
-    }
+    };
     if let Ok(mut m) = state.monitor.lock() {
-        m.collecting = true;
         m.collecting_providers = match only_provider {
             Some(id) => vec![id.to_string()],
             None => aim_core::engine::provider_names().keys().cloned().collect(),
@@ -107,10 +108,9 @@ pub fn run_collection(state: &AppState, trigger: &str, only_provider: Option<&st
     (state.on_change)();
 
     let result = collect(state, trigger, only_provider);
-    state.single_flight.release();
+    drop(running);
 
     if let Ok(mut m) = state.monitor.lock() {
-        m.collecting = false;
         m.collecting_providers.clear();
         match &result {
             Ok(summary) => {
@@ -135,7 +135,8 @@ pub fn run_collection(state: &AppState, trigger: &str, only_provider: Option<&st
 }
 
 fn collect(state: &AppState, trigger: &str, only_provider: Option<&str>) -> Result<CollectSummary> {
-    let db = state.lock_db()?;
+    // Web requests can take many seconds, and the pages must not wait for them.
+    let db = Database::open(&state.db_path)?;
     let engine = state.engine(&db);
     let Some(id) = only_provider else { return engine.collect_all(trigger) };
     let mut summary = empty_summary(trigger.to_string());
@@ -201,7 +202,7 @@ fn run_scheduler(state: &AppState) {
         if first || schedule.is_due(chrono::Utc::now()) {
             let succeeded = run_collection(state, if first { "startup" } else { "schedule" }, None).is_ok();
             first = false;
-            schedule.record_run(chrono::Utc::now(), 0, 0);
+            schedule.record_run(chrono::Utc::now());
             if succeeded && last_retention.is_none_or(|t| t.elapsed() >= RETENTION_INTERVAL) {
                 last_retention = Some(Instant::now());
                 apply_retention(state);
@@ -214,10 +215,41 @@ fn run_scheduler(state: &AppState) {
     }
 }
 
+/// How often the watcher looks for new folders and changed folder settings.
+const WATCH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Watches the folders that exist now and lets go of the others.
+fn update_watched(state: &AppState, watcher: &mut impl notify::Watcher, watched: &mut Vec<WatchedFolder>) {
+    use notify::RecursiveMode;
+
+    let Ok(mut wanted) = state.lock_db().map(|db| state.engine(&db).watched_folders()) else { return };
+    wanted.retain(|folder| folder.path.exists());
+    if wanted == *watched {
+        return;
+    }
+    watched.retain(|folder| {
+        let keep = wanted.contains(folder);
+        if !keep {
+            let _ = watcher.unwatch(&folder.path);
+        }
+        keep
+    });
+    for folder in wanted {
+        if watched.contains(&folder) {
+            continue;
+        }
+        let mode = if folder.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+        match watcher.watch(&folder.path, mode) {
+            Ok(()) => watched.push(folder),
+            Err(e) => tracing::warn!(error = %e, dir = %folder.path.display(), "folder not watched"),
+        }
+    }
+    tracing::info!(watched = watched.len(), "watched folders updated");
+}
+
 /// Collects a provider shortly after its files change. Best effort: the
 /// periodic schedule is the fallback.
 fn run_watcher(state: &AppState) {
-    use notify::{RecursiveMode, Watcher};
     use std::sync::mpsc::RecvTimeoutError;
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -228,29 +260,24 @@ fn run_watcher(state: &AppState) {
             return;
         }
     };
-    let env = &state.env;
-    let recursive = [env.claude_projects_dir(), env.codex_sessions_dir(), env.codex_archived_sessions_dir()];
-    let targets = recursive
-        .into_iter()
-        .map(|dir| (dir, RecursiveMode::Recursive))
-        .chain(env.opencode_dirs().into_iter().map(|dir| (dir, RecursiveMode::NonRecursive)));
-    let mut watched = 0usize;
-    for (dir, mode) in targets.filter(|(dir, _)| dir.exists()) {
-        match watcher.watch(&dir, mode) {
-            Ok(()) => watched += 1,
-            Err(e) => tracing::warn!(error = %e, dir = %dir.display(), "folder not watched"),
-        }
-    }
-    tracing::info!(watched, "file watcher started");
+    let mut watched: Vec<WatchedFolder> = Vec::new();
+    let mut checked: Option<Instant> = None;
 
     let mut debouncer = Debouncer::new(3_000);
     // Providers whose files changed since the last collection.
     let mut changed: BTreeSet<&'static str> = BTreeSet::new();
     loop {
+        if checked.is_none_or(|at| at.elapsed() >= WATCH_CHECK_INTERVAL) {
+            checked = Some(Instant::now());
+            update_watched(state, &mut watcher, &mut watched);
+        }
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(Ok(event)) => {
                 let before = changed.len();
-                let affected = event.paths.iter().filter_map(|p| provider_for_path(&p.display().to_string()));
+                let affected = event
+                    .paths
+                    .iter()
+                    .filter_map(|p| watched.iter().find(|w| p.starts_with(&w.path)).map(|w| w.provider_id));
                 let mut relevant = false;
                 for id in affected {
                     relevant = true;

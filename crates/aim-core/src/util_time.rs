@@ -2,16 +2,11 @@
 //! strings in UTC; conversion to the user's local timezone happens only at the
 //! very edge (the interface).
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, TimeZone, Utc};
 
 /// Current time as an RFC3339 UTC string with second precision.
 pub fn now_utc() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-/// Current time, truncated to milliseconds (used for cursor bookkeeping).
-pub fn now_utc_millis() -> i64 {
-    Utc::now().timestamp_millis()
 }
 
 /// Parses RFC3339 / ISO-8601 timestamps, accepting a few common variations.
@@ -62,14 +57,6 @@ pub fn age_secs(ts: &str, now: DateTime<Utc>) -> Option<i64> {
     parse_ts(ts).map(|t| (now - t).num_seconds())
 }
 
-/// True when `ts` is older than `threshold_secs` relative to `now`.
-pub fn is_stale(ts: &str, now: DateTime<Utc>, threshold_secs: i64) -> bool {
-    match age_secs(ts, now) {
-        Some(age) => age > threshold_secs,
-        None => true,
-    }
-}
-
 /// True when a reset timestamp has already passed.
 pub fn reset_has_passed(resets_at: &str, now: DateTime<Utc>) -> bool {
     match parse_ts(resets_at) {
@@ -81,35 +68,6 @@ pub fn reset_has_passed(resets_at: &str, now: DateTime<Utc>) -> bool {
 /// Remaining seconds until `resets_at` (0 when in the past, None when unknown).
 pub fn seconds_until(resets_at: &str, now: DateTime<Utc>) -> Option<i64> {
     parse_ts(resets_at).map(|t| (t - now).num_seconds().max(0))
-}
-
-/// `now` plus `minutes`, as RFC3339 UTC.
-pub fn plus_minutes(now: DateTime<Utc>, minutes: i64) -> String {
-    (now + Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-/// Start (UTC) of the day containing `dt`, as RFC3339.
-pub fn day_key(ts: &str) -> Option<String> {
-    parse_ts(ts).map(|d| d.format("%Y-%m-%d").to_string())
-}
-
-/// Start of the ISO week (Monday) containing `ts`.
-pub fn week_key(ts: &str) -> Option<String> {
-    parse_ts(ts).map(|d| {
-        let date = d.date_naive();
-        let offset = date.weekday().num_days_from_monday() as i64;
-        (date - Duration::days(offset)).format("%Y-%m-%d").to_string()
-    })
-}
-
-/// Start of the month containing `ts`.
-pub fn month_key(ts: &str) -> Option<String> {
-    parse_ts(ts).map(|d| d.format("%Y-%m").to_string())
-}
-
-/// Hour bucket `YYYY-MM-DDTHH` used for hourly charts and rolling windows.
-pub fn hour_key(ts: &str) -> Option<String> {
-    parse_ts(ts).map(|d| d.format("%Y-%m-%dT%H").to_string())
 }
 
 /// Formats a duration in seconds as a compact human countdown, e.g. `2d 4h`,
@@ -159,10 +117,8 @@ mod tests {
     }
 
     #[test]
-    fn staleness_and_reset_detection() {
+    fn reset_detection() {
         let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
-        assert!(is_stale("2026-12-25T11:00:00Z", now, 600));
-        assert!(!is_stale("2026-12-25T11:55:00Z", now, 600));
         assert!(reset_has_passed("2026-12-25T11:00:00Z", now));
         assert!(!reset_has_passed("2026-12-25T13:00:00Z", now));
         assert_eq!(seconds_until("2026-12-25T13:00:00Z", now), Some(3600));
@@ -170,11 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn buckets_and_countdown() {
-        assert_eq!(day_key("2026-12-25T23:59:59Z").unwrap(), "2026-12-25");
-        assert_eq!(week_key("2026-12-25T23:59:59Z").unwrap(), "2026-12-21");
-        assert_eq!(month_key("2026-12-25T23:59:59Z").unwrap(), "2026-12");
-        assert_eq!(hour_key("2026-12-25T23:59:59Z").unwrap(), "2026-12-25T23");
+    fn countdown() {
         assert_eq!(human_countdown(0), "now");
         assert_eq!(human_countdown(30), "<1m");
         assert_eq!(human_countdown(600), "10m");

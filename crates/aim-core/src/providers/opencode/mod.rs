@@ -890,17 +890,6 @@ pub fn cursor_key_for(db_path: &Path) -> String {
     format!("opencode-db:{}", db_path.display())
 }
 
-/// Persists the newest message timestamp so the next run only reads new rows.
-pub fn store_cursor(db: &Database, db_path: &Path, newest_ms: i64) -> Result<()> {
-    let cursor = FileCursor {
-        path: cursor_key_for(db_path),
-        offset: newest_ms.max(0) as u64,
-        size: 0,
-        mtime_ms: Some(chrono::Utc::now().timestamp_millis()),
-    };
-    crate::db::repo::save_cursor(db, &cursor)
-}
-
 /// Public helper used by tests and by the CLI to build a `DateTime` in UTC.
 pub fn ts_from_ms(ms: i64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms)
@@ -909,7 +898,6 @@ pub fn ts_from_ms(ms: i64) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Database as AimDatabase;
     use crate::paths::{HostOs, PathEnv};
     use crate::providers::common::http::MockHttpClient;
     use crate::security::MemorySecretStore;
@@ -1397,13 +1385,5 @@ mod tests {
         assert!(out.detected);
         assert_eq!(out.usage.len(), 1);
         assert_eq!(out.usage[0].model_id, "gpt-5-mini");
-    }
-
-    #[test]
-    fn cursor_round_trip_helper() {
-        let db = AimDatabase::open_in_memory().unwrap();
-        store_cursor(&db, Path::new("/tmp/opencode.db"), 123456).unwrap();
-        let loaded = crate::db::repo::load_cursors(&db).unwrap();
-        assert_eq!(loaded.get("opencode-db:/tmp/opencode.db").unwrap().offset, 123456);
     }
 }

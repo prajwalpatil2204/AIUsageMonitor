@@ -20,19 +20,11 @@ pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// memory bounded even on huge transcripts.
 pub const MAX_BYTES_PER_PASS: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
-pub struct JsonlLine {
-    pub line: String,
-    /// 1-based line number within the file (for diagnostics).
-    pub number: u64,
-}
-
 #[derive(Debug, Default)]
 pub struct JsonlReadResult {
-    pub lines: Vec<JsonlLine>,
+    pub lines: Vec<String>,
     pub cursor: Option<FileCursor>,
     pub skipped_malformed: usize,
-    pub bytes_read: u64,
 }
 
 /// Reads complete lines from `path` starting at the stored cursor (if any).
@@ -67,7 +59,6 @@ pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>) -> Result<Js
                 mtime_ms,
             }),
             skipped_malformed: 0,
-            bytes_read: 0,
         });
     }
 
@@ -96,8 +87,7 @@ pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>) -> Result<Js
     let text = String::from_utf8_lossy(complete);
     let mut lines = Vec::new();
     let mut skipped = 0usize;
-    let base_line = count_lines_before(path, start);
-    for (i, raw) in text.split('\n').enumerate() {
+    for raw in text.split('\n') {
         let line = raw.trim_end_matches('\r').trim();
         if line.is_empty() {
             continue;
@@ -106,7 +96,7 @@ pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>) -> Result<Js
             skipped += 1;
             continue;
         }
-        lines.push(JsonlLine { line: line.to_string(), number: base_line + i as u64 + 1 });
+        lines.push(line.to_string());
     }
 
     Ok(JsonlReadResult {
@@ -118,7 +108,6 @@ pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>) -> Result<Js
             mtime_ms,
         }),
         skipped_malformed: skipped,
-        bytes_read: consumed,
     })
 }
 
@@ -141,26 +130,6 @@ pub fn read_text_bounded(path: &Path, max_bytes: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
-fn count_lines_before(path: &Path, offset: u64) -> u64 {
-    if offset == 0 {
-        return 0;
-    }
-    let mut file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return 0,
-    };
-    let mut buf = vec![0u8; offset.min(MAX_BYTES_PER_PASS) as usize];
-    let mut total = 0usize;
-    while total < buf.len() {
-        match file.read(&mut buf[total..]) {
-            Ok(0) => break,
-            Ok(n) => total += n,
-            Err(_) => break,
-        }
-    }
-    buf[..total].iter().filter(|b| **b == b'\n').count() as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,7 +142,7 @@ mod tests {
         std::fs::write(&p, "{\"a\":1}\n{\"a\":2}\n").unwrap();
         let r = read_jsonl_since(&p, None).unwrap();
         assert_eq!(r.lines.len(), 2);
-        assert_eq!(r.lines[0].line, "{\"a\":1}");
+        assert_eq!(r.lines[0], "{\"a\":1}");
         assert_eq!(r.cursor.unwrap().offset, 16);
     }
 
@@ -191,7 +160,7 @@ mod tests {
         writeln!(f, "{{\"a\":2}}").unwrap();
         let r3 = read_jsonl_since(&p, Some(&c)).unwrap();
         assert_eq!(r3.lines.len(), 1);
-        assert_eq!(r3.lines[0].line, "{\"a\":2}");
+        assert_eq!(r3.lines[0], "{\"a\":2}");
     }
 
     #[test]
@@ -207,7 +176,7 @@ mod tests {
         writeln!(f, "2}}").unwrap();
         let r2 = read_jsonl_since(&p, Some(&r.cursor.unwrap())).unwrap();
         assert_eq!(r2.lines.len(), 1);
-        assert_eq!(r2.lines[0].line, "{\"a\":2}");
+        assert_eq!(r2.lines[0], "{\"a\":2}");
     }
 
     #[test]
@@ -220,7 +189,7 @@ mod tests {
         std::fs::write(&p, "{\"b\":9}\n").unwrap();
         let r2 = read_jsonl_since(&p, Some(&cursor)).unwrap();
         assert_eq!(r2.lines.len(), 1);
-        assert_eq!(r2.lines[0].line, "{\"b\":9}");
+        assert_eq!(r2.lines[0], "{\"b\":9}");
     }
 
     #[test]

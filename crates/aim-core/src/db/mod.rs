@@ -12,7 +12,7 @@ pub mod repo;
 
 use crate::error::{AimError, Result};
 use crate::util_time::now_utc;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Embedded migrations, applied in ascending order exactly once.
@@ -21,9 +21,13 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (2, "indexes_rollups", include_str!("migrations/0002_indexes_rollups.sql")),
     (3, "overlay_compact", include_str!("migrations/0003_overlay_compact.sql")),
     (4, "via_tool", include_str!("migrations/0004_via_tool.sql")),
+    (5, "cleanup", include_str!("migrations/0005_cleanup.sql")),
 ];
 
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 5;
+
+/// Tables every backup of this app has, whatever its version.
+const REQUIRED_TABLES: [&str; 4] = ["schema_migrations", "usage_records", "quota_snapshots", "application_settings"];
 
 pub struct Database {
     conn: Connection,
@@ -87,6 +91,13 @@ impl Database {
         self.path.as_deref()
     }
 
+    /// Starts a write transaction. It takes the write lock at once, because the
+    /// pages and the collector use separate connections: a transaction that
+    /// reads first could otherwise fail when it starts to write.
+    pub fn begin(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?)
+    }
+
     /// Applies pending migrations inside a transaction each.
     pub fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(
@@ -148,11 +159,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn delete_setting(&self, key: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM application_settings WHERE key = ?1", [key])?;
-        Ok(())
-    }
-
     /// Consistent online backup to `dest`. Uses SQLite's backup API so the copy
     /// is valid even while the application is running.
     pub fn backup_to(&self, dest: &Path) -> Result<u64> {
@@ -188,6 +194,21 @@ impl Database {
         if check != "ok" {
             return Err(AimError::InvalidData(format!("backup failed integrity check: {check}")));
         }
+        for table in REQUIRED_TABLES {
+            let found: bool = src.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )?;
+            if !found {
+                return Err(AimError::InvalidData("this file is not a backup of AI Usage Monitor".into()));
+            }
+        }
+        let version: i64 =
+            src.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))?;
+        if version > LATEST_SCHEMA_VERSION {
+            return Err(AimError::InvalidData("this backup was made by a newer version of the app".into()));
+        }
         {
             let backup = rusqlite::backup::Backup::new(&src, &mut self.conn)?;
             backup.run_to_completion(256, std::time::Duration::from_millis(5), None)?;
@@ -214,7 +235,6 @@ impl Database {
             "integration_configurations",
             "sync_history",
             "application_settings",
-            "daily_rollups",
         ];
         let mut out = Vec::new();
         for t in tables {
@@ -267,8 +287,6 @@ mod tests {
         assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("v1"));
         db.set_setting("k", "v2").unwrap();
         assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("v2"));
-        db.delete_setting("k").unwrap();
-        assert_eq!(db.get_setting("k").unwrap(), None);
     }
 
     #[test]
@@ -325,5 +343,64 @@ mod tests {
         invalid.set_setting("app.settings.v1", "{ not json").unwrap();
         invalid.connection().execute_batch(sql).unwrap();
         assert_eq!(invalid.get_setting("app.settings.v1").unwrap().as_deref(), Some("{ not json"));
+    }
+
+    #[test]
+    fn only_backups_of_this_app_can_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("aim.db")).unwrap();
+        db.set_setting("marker", "mine").unwrap();
+
+        let foreign = dir.path().join("other.db");
+        Connection::open(&foreign).unwrap().execute_batch("CREATE TABLE holiday(day TEXT);").unwrap();
+        let error = db.restore_from(&foreign).unwrap_err().to_string();
+        assert!(error.contains("not a backup"), "{error}");
+
+        let newer = dir.path().join("newer.db");
+        db.backup_to(&newer).unwrap();
+        Connection::open(&newer)
+            .unwrap()
+            .execute("INSERT INTO schema_migrations(version, name, applied_at) VALUES (999, 'later', '')", [])
+            .unwrap();
+        let error = db.restore_from(&newer).unwrap_err().to_string();
+        assert!(error.contains("newer version"), "{error}");
+
+        assert_eq!(db.get_setting("marker").unwrap().as_deref(), Some("mine"), "nothing was replaced");
+    }
+
+    #[test]
+    fn cleanup_removes_repeated_rows_and_keeps_the_rest() {
+        let db = Database::open_in_memory().unwrap();
+        db.connection()
+            .execute_batch(
+                "CREATE TABLE daily_rollups(day TEXT);
+                 INSERT INTO models(id, provider_id, model_id, display_name, created_at, updated_at)
+                     VALUES ('m', 'openai', 'gpt-5', 'GPT-5', '', '');
+                 INSERT INTO usage_records(dedupe_key, tool_id, provider_id, model_id, model_key, ts, input_tokens, cache_read_tokens, collected_at) VALUES
+                     ('openai-api:1798156800:gpt-5:1000', 'openai-api', 'openai', 'gpt-5', 'm', '2026-12-25T00:00:00Z', 900, 100, ''),
+                     ('openai-api:1798156800:gpt-5:3000', 'openai-api', 'openai', 'gpt-5', 'm', '2026-12-25T00:00:00Z', 2900, 100, ''),
+                     ('openai-api:1798156800:gpt-5:2000', 'openai-api', 'openai', 'gpt-5', 'm', '2026-12-25T00:00:00Z', 1900, 100, ''),
+                     ('cursor:2026-12-25T01:00:00Z:gpt-5:a@b.c:0', 'cursor', 'cursor', 'gpt-5', 'm', '2026-12-25T01:00:00Z', 10, 0, ''),
+                     ('cursor:2026-12-25T01:00:00Z:gpt-5:a@b.c:1', 'cursor', 'cursor', 'gpt-5', 'm', '2026-12-25T01:00:00Z', 10, 0, ''),
+                     ('cursor:2026-12-25T02:00:00Z:gpt-5:a@b.c:0', 'cursor', 'cursor', 'gpt-5', 'm', '2026-12-25T02:00:00Z', 0, 0, ''),
+                     ('codex:s:1', 'codex-cli', 'openai', 'gpt-5', 'm', '2026-12-25T03:00:00Z', 5, 0, '');
+                 INSERT INTO sync_history(provider_id, started_at, ok, records_added) VALUES
+                     ('a', '', 1, 0), ('a', '', 1, 2), ('a', '', 0, 0);
+                 DELETE FROM schema_migrations WHERE version = 5;",
+            )
+            .unwrap();
+        db.migrate().unwrap();
+        let mut stmt = db.connection().prepare("SELECT dedupe_key, input_tokens FROM usage_records ORDER BY id").unwrap();
+        let rows: Vec<(String, i64)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+        let expected = [
+            ("openai-api:1798156800:gpt-5", 2900),
+            ("cursor:2026-12-25T01:00:00Z:gpt-5:10:0:0:0", 10),
+            ("cursor:2026-12-25T02:00:00Z:gpt-5:a@b.c:0", 0),
+            ("codex:s:1", 5),
+        ];
+        assert_eq!(rows, expected.map(|(key, tokens)| (key.to_string(), tokens)));
+        let runs: i64 = db.connection().query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0)).unwrap();
+        assert_eq!(runs, 2, "the empty run is gone");
     }
 }

@@ -18,6 +18,7 @@ use aim_core::Result;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
 
 type CmdResult<T> = std::result::Result<T, String>;
 
@@ -536,6 +537,18 @@ pub fn backup_database(state: &AppState) -> CmdResult<String> {
 }
 
 pub fn restore_database(state: &AppState, path: String) -> CmdResult<()> {
+    // A collection that is still running would write its reading positions into
+    // the restored data, and the usage in between would be skipped.
+    let give_up = Instant::now() + Duration::from_secs(60);
+    let _running = loop {
+        if let Some(running) = state.single_flight.try_start() {
+            break running;
+        }
+        if Instant::now() >= give_up {
+            return Err("the app is still collecting, please try again in a minute".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     let mut db = lock(state)?;
     map_err(db.restore_from(&PathBuf::from(&path)))?;
     // Re-seed reference data so a backup from an older schema is upgraded cleanly.

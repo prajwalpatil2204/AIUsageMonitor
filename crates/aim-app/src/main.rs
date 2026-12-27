@@ -36,7 +36,10 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         let message = format!("Unexpected error: {info}");
         startup_log(&message);
-        win::error_box(&message);
+        // A crashed reader is caught and shown as that provider's error.
+        if !aim_core::engine::reader_running() {
+            win::error_box(&message);
+        }
     }));
 
     if !win::claim_single_instance(ui::request_show) {
@@ -60,6 +63,7 @@ fn run(env: PathEnv, app_data_dir: &Path) -> Result<(), String> {
     win::register_notifications(app_data_dir, ui::request_show);
     let state = Arc::new(AppState {
         db: Mutex::new(db),
+        db_path,
         env,
         http: UreqClient::default(),
         secrets: Arc::from(aim_core::security::default_secret_store(app_data_dir)),
