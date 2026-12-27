@@ -33,10 +33,13 @@ export function QuotaRow({
   now?: Date;
   highlight?: boolean;
 }) {
-  const hasValue = quota.usedPercent !== null && quota.availability !== "unavailable";
+  // After a window resets there is no new reading yet: the old percentage
+  // must not be presented as "0% used · 100% left".
+  const isReset = quota.availability === "reset";
+  const hasValue = !isReset && quota.usedPercent !== null && quota.availability !== "unavailable";
   const used = quota.usedPercent;
   const tone =
-    used === null ? "unknown" : used >= 90 ? "danger" : used >= 75 ? "warn" : "ok";
+    !hasValue || used === null ? "unknown" : used >= 90 ? "danger" : used >= 75 ? "warn" : "ok";
 
   const resetText = (() => {
     if (!quota.resetsAt) return null;
@@ -73,7 +76,11 @@ export function QuotaRow({
           )}
         </div>
         <div className="flex items-baseline gap-1.5 shrink-0">
-          {hasValue ? (
+          {isReset ? (
+            <span className="text-[11px] text-subtle inline-flex items-center gap-1">
+              <Clock size={11} /> Reset, no new reading
+            </span>
+          ) : hasValue ? (
             <>
               <span
                 className={classNames(
@@ -85,7 +92,7 @@ export function QuotaRow({
               >
                 {formatPercent(used, 0)} used
               </span>
-              {!compact && (
+              {!compact && quota.remainingPercent !== null && (
                 <span className="text-[11px] text-subtle tabular">
                   · {formatPercent(quota.remainingPercent, 0)} left
                 </span>
@@ -99,7 +106,14 @@ export function QuotaRow({
         </div>
       </div>
 
-      {showProgressBars && <UsageBar usedPercent={hasValue ? used : null} height={compact ? 5 : 7} label={quota.label} />}
+      {showProgressBars && (
+        <UsageBar
+          usedPercent={hasValue ? used : null}
+          height={compact ? 5 : 7}
+          label={quota.label}
+          unknownLabel={isReset ? "Reset, no new reading" : "Not available"}
+        />
+      )}
 
       <div className="flex items-center justify-between gap-3 text-[11px] text-muted">
         <span className="inline-flex items-center gap-1.5 truncate">
@@ -127,7 +141,7 @@ export function QuotaRow({
                   : `Resets at ${resetText}`}
                 <span className="text-subtle">({countdownTo(quota.resetsAt, now)})</span>
               </>
-            ) : quota.availability === "reset" ? (
+            ) : isReset ? (
               <span className="text-subtle">Window reset · awaiting new reading</span>
             ) : hasValue ? (
               <span className="text-subtle">Reset time not reported</span>
@@ -168,6 +182,11 @@ export function ProviderQuotaBlockView({
   highlighted?: boolean;
 }) {
   const planLine = [block.providerName.toUpperCase(), block.plan?.toUpperCase()].filter(Boolean).join(" ");
+  // A "free" percentage only makes sense when at least one window has a
+  // current reading (not reset / unavailable).
+  const hasCurrentReading = block.quotas.some(
+    (q) => q.usedPercent !== null && q.availability !== "reset" && q.availability !== "unavailable",
+  );
   return (
     <div
       className={classNames(
@@ -198,7 +217,7 @@ export function ProviderQuotaBlockView({
             <span className="text-[11px] text-subtle truncate">{block.accountLabel}</span>
           )}
         </div>
-        {block.tightestRemainingPercent !== null && (
+        {hasCurrentReading && block.tightestRemainingPercent !== null && (
           <span className="text-[11px] text-subtle tabular shrink-0">
             {formatPercent(block.tightestRemainingPercent, 0)} free
           </span>

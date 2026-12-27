@@ -14,13 +14,16 @@ use crate::providers::common::http::HttpClient;
 use crate::providers::{registry, CollectContext, ProviderConfig};
 use crate::quota::{build_overview, QuotaOverview};
 use crate::security::SecretStore;
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, NotificationSettings};
 use crate::types::*;
 use crate::usage;
 use crate::util_time::now_utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Instant;
+
+/// Trigger name of collections started by the file watcher.
+pub const TRIGGER_FILE_CHANGE: &str = "file-change";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,8 +106,39 @@ impl<'a> Engine<'a> {
             )?;
         }
         repo::ensure_default_alerts(self.db, &self.settings.notifications.thresholds)?;
-        crate::pricing::seed_builtin_prices(self.db)?;
+        // New built-in prices also apply to usage recorded before they existed.
+        if crate::pricing::seed_builtin_prices(self.db)? > 0 {
+            crate::pricing::reprice_usage(self.db)?;
+        }
         Ok(())
+    }
+
+    /// Notification settings with the rules from the Alerts page applied. The
+    /// rules decide which events fire; the master switch and cooldown stay in
+    /// Settings.
+    fn effective_notifications(&self) -> NotificationSettings {
+        let mut effective = self.settings.notifications.clone();
+        let rows = match repo::queries::list_alert_configs(self.db) {
+            Ok(rows) if !rows.is_empty() => rows,
+            _ => return effective,
+        };
+        let enabled = |kind: AlertKind, fallback: bool| {
+            rows.iter().find(|r| r.kind == kind.as_str()).map(|r| r.enabled).unwrap_or(fallback)
+        };
+        effective.notify_on_reset = enabled(AlertKind::QuotaReset, effective.notify_on_reset);
+        effective.notify_on_disconnect = enabled(AlertKind::ProviderDisconnected, effective.notify_on_disconnect);
+        effective.notify_on_collection_failure =
+            enabled(AlertKind::CollectionFailure, effective.notify_on_collection_failure);
+        effective.notify_on_stale_data = enabled(AlertKind::StaleData, effective.notify_on_stale_data);
+        let mut thresholds: Vec<f64> = rows
+            .iter()
+            .filter(|r| r.enabled && r.kind == AlertKind::Threshold.as_str())
+            .filter_map(|r| r.threshold)
+            .collect();
+        thresholds.sort_by(f64::total_cmp);
+        thresholds.dedup();
+        effective.thresholds = thresholds;
+        effective
     }
 
     fn config_for(&self, provider_id: &str) -> ProviderConfig {
@@ -162,7 +196,7 @@ impl<'a> Engine<'a> {
                         plan: None,
                         account_label: None,
                         sources: &sources,
-                        message: Some("Disabled in Settings → Providers"),
+                        message: Some("Disabled on the Providers page"),
                         error: None,
                         success: false,
                     },
@@ -192,12 +226,13 @@ impl<'a> Engine<'a> {
             .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
             .collect();
         let name_of = |id: &str| crate::models::provider_display_name(id);
-        all_pending.extend(notifications::threshold_notifications(&evaluated, &self.settings.notifications, &name_of));
-        all_pending.extend(notifications::reset_notifications(&resets, &self.settings.notifications, &name_of));
-        all_pending.extend(notifications::stale_notification(&evaluated, &self.settings.notifications, &name_of));
+        let rules = self.effective_notifications();
+        all_pending.extend(notifications::threshold_notifications(&evaluated, &rules, &name_of));
+        all_pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
+        all_pending.extend(notifications::stale_notification(&evaluated, &rules, &name_of));
         for outcome in &outcomes {
             if let Some(err) = &outcome.error {
-                if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &self.settings.notifications, &name_of) {
+                if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &rules, &name_of) {
                     all_pending.push(n);
                 }
             }
@@ -219,11 +254,15 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Runs a single collector by provider id.
+    /// Runs a single collector by provider id. File changes never run a disabled
+    /// provider; an explicit request from the user still does.
     pub fn collect_provider(&self, provider_id: &str, trigger: &str) -> Result<Option<(ProviderRunOutcome, Vec<PendingNotification>)>> {
         let Some(adapter) = crate::providers::find_adapter(provider_id) else {
             return Ok(None);
         };
+        if trigger == TRIGGER_FILE_CHANGE && !self.settings.provider_enabled(provider_id) {
+            return Ok(None);
+        }
         let now = chrono::Utc::now();
         let cursors = repo::load_cursors(self.db)?;
         let config = self.config_for(provider_id);
@@ -245,10 +284,11 @@ impl<'a> Engine<'a> {
             .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
             .collect();
         let name_of = |id: &str| crate::models::provider_display_name(id);
-        pending.extend(notifications::threshold_notifications(&evaluated, &self.settings.notifications, &name_of));
-        pending.extend(notifications::reset_notifications(&resets, &self.settings.notifications, &name_of));
+        let rules = self.effective_notifications();
+        pending.extend(notifications::threshold_notifications(&evaluated, &rules, &name_of));
+        pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
         if let Some(err) = &outcome.error {
-            if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &self.settings.notifications, &name_of) {
+            if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &rules, &name_of) {
                 pending.push(n);
             }
         }
@@ -277,9 +317,8 @@ impl<'a> Engine<'a> {
         // A collector must never be able to take the application down.
         let mut result = adapter.collect(ctx);
         result.provider_id = provider_id.clone();
-        if result.display_name.is_empty() {
-            result.display_name = display_name.clone();
-        }
+        // One stable name per integration, whatever the collector filled in.
+        result.display_name = display_name.clone();
 
         let mut persist = PersistOutcome::default();
         if result.error.is_none() || !result.usage.is_empty() || !result.quotas.is_empty() {
@@ -358,7 +397,8 @@ impl<'a> Engine<'a> {
         // Provider disconnected (was working, now no longer detected).
         let available = matches!(state, IntegrationState::Active | IntegrationState::Idle);
         let name_of = |id: &str| crate::models::provider_display_name(id);
-        if let Some(n) = notifications::disconnect_notification(&provider_id, was_active, available, &self.settings.notifications, &name_of) {
+        let rules = self.effective_notifications();
+        if let Some(n) = notifications::disconnect_notification(&provider_id, was_active, available, &rules, &name_of) {
             pending.push(n);
         }
 
@@ -413,7 +453,9 @@ impl<'a> Engine<'a> {
             }
         }
         for record in result.usage.iter_mut() {
-            repo::ensure_provider(
+            // Insert only: usage may belong to a provider that is also an
+            // integration ("anthropic"), whose name must not be overwritten.
+            repo::ensure_provider_insert_only(
                 self.db,
                 record.provider_id.as_str(),
                 &crate::models::provider_display_name(record.provider_id.as_str()),
@@ -552,6 +594,12 @@ mod tests {
         let second = engine.collect_all("manual").unwrap();
         assert_eq!(first.total_usage_added, 1);
         assert_eq!(second.total_usage_added, 0, "second run adds nothing");
+        let claude = repo::queries::list_integrations(&db)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.provider_id == "anthropic")
+            .unwrap();
+        assert_eq!(claude.display_name, "Claude Code", "usage records do not rename the integration");
         let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM usage_records", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
         let totals = repo::queries::usage_totals(&db, &Default::default()).unwrap();
@@ -682,6 +730,57 @@ mod tests {
         assert_eq!(outcome.provider_id, "opencode");
         assert!(!outcome.detected);
         assert!(engine.collect_provider("nope", "manual").unwrap().is_none());
+    }
+
+    #[test]
+    fn file_changes_do_not_run_a_disabled_provider() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let mut settings = AppSettings::default();
+        settings.disabled_providers = vec!["opencode".into()];
+        let engine = Engine::new(&db, settings, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+        assert!(engine.collect_provider("opencode", TRIGGER_FILE_CHANGE).unwrap().is_none());
+        assert!(engine.collect_provider("opencode", "manual").unwrap().is_some());
+    }
+
+    #[test]
+    fn alert_rules_decide_which_notifications_fire() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, dir.path().to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        assert_eq!(engine.effective_notifications().thresholds, vec![50.0, 75.0, 90.0, 95.0], "no rules: settings apply");
+
+        engine.ensure_reference_data().unwrap();
+        for mut row in repo::queries::list_alert_configs(&db).unwrap() {
+            if row.threshold == Some(90.0) || row.kind == "quota-reset" {
+                row.enabled = false;
+                repo::queries::upsert_alert_config(&db, &row).unwrap();
+            }
+        }
+        repo::queries::upsert_alert_config(
+            &db,
+            &repo::queries::AlertConfigRow {
+                id: "threshold-85".into(),
+                provider_id: None,
+                kind: "threshold".into(),
+                threshold: Some(85.0),
+                enabled: true,
+                cooldown_minutes: 30,
+            },
+        )
+        .unwrap();
+        let rules = engine.effective_notifications();
+        assert_eq!(rules.thresholds, vec![50.0, 75.0, 85.0, 95.0]);
+        assert!(!rules.notify_on_reset);
+        assert!(rules.notify_on_disconnect);
+        assert!(!rules.notify_on_stale_data);
     }
 
     #[test]

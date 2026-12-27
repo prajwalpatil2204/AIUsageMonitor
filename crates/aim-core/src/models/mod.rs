@@ -139,7 +139,21 @@ fn prettify(bare: &str) -> String {
         i += 1;
     }
     let words: Vec<String> = merged.iter().map(|w| capitalize_word(w, &lower)).collect();
-    let name = words.join(" ");
+    // GPT names keep a hyphen before the version: "GPT-5.5", "GPT-5.3 Codex".
+    let mut name = String::new();
+    let mut prev_was_gpt = false;
+    for word in words {
+        if name.is_empty() {
+            name.push_str(&word);
+        } else if prev_was_gpt {
+            name.push('-');
+            name.push_str(&word);
+        } else {
+            name.push(' ');
+            name.push_str(&word);
+        }
+        prev_was_gpt = word == "GPT";
+    }
     if name.is_empty() { bare.to_string() } else { name }
 }
 
@@ -256,13 +270,48 @@ pub fn known_catalogue() -> Vec<KnownModel> {
         .collect()
 }
 
+/// True when `suffix` (the remainder after a catalogue pattern) is empty, a
+/// date snapshot (`-YYYYMMDD`, `-YYYY-MM-DD`) or the `-latest` alias.
+fn is_catalogue_suffix(suffix: &str) -> bool {
+    if suffix.is_empty() || suffix == "-latest" {
+        return true;
+    }
+    let Some(rest) = suffix.strip_prefix('-') else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() == 8 && bytes.iter().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+}
+
+/// Exact model-pattern rule shared by catalogue names and built-in prices:
+/// `model` must equal `pattern`, optionally followed by a date snapshot
+/// (`-YYYYMMDD`, `-YYYY-MM-DD`) or `-latest`. `.` and `-` in versions are
+/// treated as equal on both sides; family prefixes do not match
+/// (`gpt-5.5` is not `gpt-5`).
+pub(crate) fn matches_model_pattern(bare: &str, pattern: &str) -> bool {
+    let model = bare.trim().to_lowercase().replace('.', "-");
+    let normalized_pattern = pattern.trim().to_lowercase().replace('.', "-");
+    match model.strip_prefix(normalized_pattern.as_str()) {
+        Some(rest) => is_catalogue_suffix(rest),
+        None => false,
+    }
+}
+
 /// Looks up a friendlier display name in the seed catalogue, falling back to
 /// the derived name. Never returns a name for a model that was not observed.
 pub fn friendly_display_name(provider_id: &str, model_id: &str) -> String {
     let key = match_key(model_id);
-    let bare = bare_model_name(&key).to_string();
+    let bare = bare_model_name(&key);
     for known in known_catalogue() {
-        if bare.contains(&known.pattern) {
+        if matches_model_pattern(bare, &known.pattern) {
             let suffix = model_id.split_once(':').map(|(_, s)| s.to_string());
             return match suffix {
                 Some(s) if !s.is_empty() => format!("{} ({s})", known.display_name),
@@ -281,7 +330,7 @@ mod tests {
     fn display_names_are_readable() {
         assert_eq!(display_name_for("anthropic", "claude-opus-4-5-20251101"), "Claude Opus 4.5");
         assert_eq!(display_name_for("openrouter", "deepseek/deepseek-v3"), "DeepSeek V3");
-        assert_eq!(display_name_for("openai", "gpt-5-codex"), "GPT 5 Codex");
+        assert_eq!(display_name_for("openai", "gpt-5-codex"), "GPT-5 Codex");
         assert_eq!(display_name_for("openrouter", "qwen/qwen3-coder:free"), "Qwen3 Coder (free)");
     }
 
@@ -315,6 +364,19 @@ mod tests {
     #[test]
     fn friendly_names_use_catalogue_then_fallback() {
         assert_eq!(friendly_display_name("anthropic", "claude-sonnet-4-5-20250929"), "Claude Sonnet 4.5");
+        assert_eq!(friendly_display_name("anthropic", "claude-sonnet-4-5-2025-09-29"), "Claude Sonnet 4.5");
+        assert_eq!(friendly_display_name("anthropic", "claude-sonnet-4-5-latest"), "Claude Sonnet 4.5");
         assert_eq!(friendly_display_name("openrouter", "who/knows-9"), "Knows 9");
+    }
+
+    #[test]
+    fn catalogue_matches_exactly_not_by_family_prefix() {
+        // GPT-5.5 / 5.3-codex / 5.6-terra must not borrow the "GPT-5" or
+        // "GPT-5 Codex" catalogue names just because they start with them.
+        assert_eq!(friendly_display_name("openai", "gpt-5.5"), "GPT-5.5");
+        assert_eq!(friendly_display_name("openai", "gpt-5.3-codex"), "GPT-5.3 Codex");
+        assert_eq!(friendly_display_name("openai", "gpt-5.6-terra"), "GPT-5.6 Terra");
+        // A non-date suffix is not a snapshot of the pattern.
+        assert_eq!(friendly_display_name("anthropic", "claude-opus-4-5-preview"), "Claude Opus 4.5 Preview");
     }
 }

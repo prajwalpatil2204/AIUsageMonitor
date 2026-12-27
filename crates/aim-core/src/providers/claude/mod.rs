@@ -16,7 +16,7 @@
 //! Provider-reported 5-hour / weekly percentages are only available if the user
 //! opts in to the status-line bridge (see [`parse_statusline_bridge`]), which
 //! reads the JSON Claude Code pipes to a status-line command. The application
-//! never edits `~/.claude` itself; Settings → Providers shows the snippet the
+//! never edits `~/.claude` itself; the Providers page shows the snippet the
 //! user can add manually.
 
 use crate::providers::common::fsutil::{collect_files, WalkLimits};
@@ -350,7 +350,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             DISPLAY_NAME,
             TOOL_ID,
             sources,
-            "No Claude Code data found on this machine (looked for ~/.claude/projects). Install or use Claude Code, or set a custom directory in Settings → Providers.",
+            "No Claude Code data found on this machine (looked for ~/.claude/projects). Install or use Claude Code, or set a custom directory on the Providers page.",
             caps,
         );
     }
@@ -520,7 +520,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         let detail = if bridge_exists {
             "Status-line bridge file found but it contained no rate_limits yet — send a message in Claude Code so it can report them."
         } else {
-            "Anthropic does not write subscription quota to disk. Add the optional status-line bridge snippet (Settings → Providers → Claude Code) to display the real 5-hour and weekly percentages Claude Code receives."
+            "Anthropic does not write subscription quota to disk. Add the optional status-line bridge snippet (Providers → Claude Code → Details) to display the real 5-hour and weekly percentages Claude Code receives."
         };
         result.quotas.push(unavailable_quota(
             PROVIDER_ID,

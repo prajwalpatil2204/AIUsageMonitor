@@ -162,7 +162,12 @@ fn docs_url_for(provider_id: &str) -> Option<&'static str> {
     }
 }
 
-fn provider_info(state: &AppState, db: &Database, row: &queries::IntegrationRow) -> ProviderInfo {
+fn provider_info(
+    state: &AppState,
+    db: &Database,
+    settings: &AppSettings,
+    row: &queries::IntegrationRow,
+) -> ProviderInfo {
     let adapter = providers::find_adapter(&row.provider_id);
     let capabilities = adapter
         .as_ref()
@@ -181,7 +186,7 @@ fn provider_info(state: &AppState, db: &Database, row: &queries::IntegrationRow)
         provider_id: row.provider_id.clone(),
         display_name: row.display_name.clone(),
         tool_id: adapter.as_ref().map(|a| a.tool_id().to_string()).unwrap_or_default(),
-        enabled: row.enabled,
+        enabled: settings.provider_enabled(&row.provider_id),
         detected: row.detected,
         state: IntegrationState::parse(&row.state),
         plan: row.plan.clone(),
@@ -248,8 +253,9 @@ pub fn get_overlay_data(state: State<'_, Arc<AppState>>) -> CmdResult<OverlayDat
 #[tauri::command]
 pub fn get_providers(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ProviderInfo>> {
     let db = state.db.lock().map_err(|_| "database lock poisoned".to_string())?;
+    let settings = AppSettings::load(&db);
     let rows = map_err(queries::list_integrations(&db))?;
-    Ok(rows.iter().map(|r| provider_info(&state, &db, r)).collect())
+    Ok(rows.iter().map(|r| provider_info(&state, &db, &settings, r)).collect())
 }
 
 #[tauri::command]
@@ -260,21 +266,23 @@ pub fn get_provider_detail(
 ) -> CmdResult<ProviderDetail> {
     let db = state.db.lock().map_err(|_| "database lock poisoned".to_string())?;
     let days = days.unwrap_or(30).clamp(1, 3650);
+    let settings = AppSettings::load(&db);
     let rows = map_err(queries::list_integrations(&db))?;
     let row = rows
         .into_iter()
         .find(|r| r.provider_id == provider_id)
         .ok_or_else(|| format!("unknown provider: {provider_id}"))?;
-    let info = provider_info(&state, &db, &row);
+    let info = provider_info(&state, &db, &settings, &row);
 
     // Local-history integrations may record usage under a provider id that
     // differs from the integration id (e.g. Codex stores usage as "openai"
     // with tool_id "codex-cli"), so they are scoped by tool_id instead.
     let local_records = info.capabilities.local_usage_records && !info.capabilities.requires_network;
+    let (provider_filter, tool_filter) = providers::usage_scope(&provider_id);
     let filter = UsageFilter {
         from: Some(days_ago(days)),
-        provider_id: if local_records { None } else { Some(provider_id.clone()) },
-        tool_id: if local_records { Some(info.tool_id.clone()) } else { None },
+        provider_id: provider_filter,
+        tool_id: tool_filter,
         ..Default::default()
     };
     let usage = map_err(queries::usage_totals(&db, &filter))?;
@@ -286,7 +294,6 @@ pub fn get_provider_detail(
         .filter(|s| local_records || s.provider_id == provider_id || info.tool_id == "opencode")
         .collect();
 
-    let settings = AppSettings::load(&db);
     let stored = map_err(queries::latest_quotas(&db))?;
     let now = chrono::Utc::now();
     let quotas: Vec<EvaluatedQuota> = stored
@@ -333,6 +340,18 @@ pub fn get_analytics(
     let from = (now - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let prev_to = from.clone();
     let prev_from = (now - chrono::Duration::days(days * 2)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    // Integration filters arrive as integration ids ("openai-codex"), which may
+    // not match the provider id stored on usage records; map them the same way
+    // as get_provider_detail.
+    let mut filter = filter;
+    if let Some(pid) = filter.provider_id.clone() {
+        let (provider_filter, tool_filter) = providers::usage_scope(&pid);
+        filter.provider_id = provider_filter;
+        if tool_filter.is_some() {
+            filter.tool_id = tool_filter;
+        }
+    }
 
     let mut current = filter.clone();
     current.from = Some(from.clone());
@@ -781,11 +800,14 @@ pub fn save_price(state: State<'_, Arc<AppState>>, price: PriceRow) -> CmdResult
         price.cache_write_per_mtok,
         price.cache_read_per_mtok,
     );
-    map_err(pricing::upsert_user_price(&db, &price.provider_id, &price.model_pattern, p))
+    map_err(pricing::upsert_user_price(&db, &price.provider_id, &price.model_pattern, p))?;
+    // User prices apply to existing usage immediately.
+    map_err(pricing::reprice_usage(&db)).map(|_| ())
 }
 
 #[tauri::command]
 pub fn delete_price(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<()> {
     let db = state.db.lock().map_err(|_| "database lock poisoned".to_string())?;
-    map_err(pricing::delete_price(&db, id))
+    map_err(pricing::delete_price(&db, id))?;
+    map_err(pricing::reprice_usage(&db)).map(|_| ())
 }

@@ -12,6 +12,7 @@ use crate::db::Database;
 use crate::error::Result;
 use crate::pricing;
 use crate::types::*;
+use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 
 /// Fills in the estimated cost of a record when the tool did not report one.
@@ -54,7 +55,13 @@ pub struct DashboardSummary {
 pub fn dashboard_summary(db: &Database) -> Result<DashboardSummary> {
     let now = chrono::Utc::now();
     let iso = |d: chrono::DateTime<chrono::Utc>| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let today_from = now.date_naive().and_hms_opt(0, 0, 0).map(|d| d.and_utc()).unwrap_or(now);
+    // "Today" starts at the user's local midnight, not at midnight UTC.
+    let today_from = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|midnight| chrono::Local.from_local_datetime(&midnight).earliest())
+        .map(|midnight| midnight.with_timezone(&chrono::Utc))
+        .unwrap_or(now - chrono::Duration::hours(24));
     let today = queries::usage_totals(db, &UsageFilter { from: Some(iso(today_from)), ..Default::default() })?;
     let last_7 = queries::usage_totals(db, &queries::filter_last_days(7))?;
     let last_30 = queries::usage_totals(db, &queries::filter_last_days(30))?;
@@ -130,13 +137,15 @@ pub fn opencode_overview(db: &Database, days: i64) -> Result<OpenCodeOverview> {
         ..Default::default()
     };
     let last_7 = queries::usage_totals(db, &filter_window)?;
-    let providers = queries::usage_by_provider(db, &UsageFilter { tool_id: Some(ToolId::OPENCODE.to_string()), ..Default::default() })?;
-    let models = queries::usage_by_model(db, &UsageFilter { tool_id: Some(ToolId::OPENCODE.to_string()), ..Default::default() })?;
+    let providers = queries::usage_by_provider(db, &filter_window)?;
+    let models = queries::usage_by_model(db, &filter_window)?;
     let sessions = queries::list_sessions(db, Some(ToolId::OPENCODE), 100)?;
     let series = queries::usage_series(db, &filter_window, "day")?;
 
-    // Provider-level quota for the providers OpenCode actually used.
-    let used_providers: Vec<String> = providers.iter().map(|p| p.provider_id.clone()).collect();
+    // Provider-level quota for the providers OpenCode ever used, whatever range
+    // is selected: quota is a current state, not history.
+    let used_providers: Vec<String> =
+        queries::usage_by_provider(db, &base)?.into_iter().map(|p| p.provider_id).collect();
     let all_quotas = queries::latest_quotas(db)?;
     let provider_quotas: Vec<QuotaRecord> = all_quotas
         .into_iter()
@@ -199,6 +208,7 @@ pub fn model_directory(db: &Database, filter: &UsageFilter) -> Result<Vec<ModelD
             reported_cost_usd: stats.map(|s| s.reported_cost_usd).unwrap_or(0.0),
             tools: stats.map(|s| s.tools.clone()).unwrap_or_default(),
             has_price: pricing::resolve_price(db, &m.provider_id, &m.model_id, None)?.is_some(),
+            unpriced_requests: stats.map(|s| s.unpriced_requests).unwrap_or(0),
         });
     }
     Ok(out)
@@ -224,6 +234,7 @@ pub struct ModelDirectoryEntry {
     pub reported_cost_usd: f64,
     pub tools: Vec<String>,
     pub has_price: bool,
+    pub unpriced_requests: i64,
 }
 
 /// Session detail with per-model breakdown (used by the Sessions page).
@@ -292,6 +303,10 @@ mod tests {
     fn opencode_overview_keeps_providers_and_models_separate() {
         let db = Database::open_in_memory().unwrap();
         pricing::seed_builtin_prices(&db).unwrap();
+        let ago = |hours: i64| {
+            (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        let recent = ago(1);
         for (id, provider, model, session) in [
             ("a", "anthropic", "claude-opus-4-5", "s1"),
             ("b", "openrouter", "deepseek/deepseek-v3", "s1"),
@@ -299,7 +314,7 @@ mod tests {
             ("d", "openai", "gpt-5", "s2"),
         ] {
             repo::ensure_provider(&db, provider, &crate::models::provider_display_name(provider), "api").unwrap();
-            repo::insert_usage_record_counted(&db, &rec(id, "opencode", provider, model, session, "2026-12-25T10:00:00Z", 1000, 100)).unwrap();
+            repo::insert_usage_record_counted(&db, &rec(id, "opencode", provider, model, session, &recent, 1000, 100)).unwrap();
             repo::upsert_session(
                 &db,
                 &UsageSession {
@@ -308,15 +323,18 @@ mod tests {
                     provider_id: ProviderId::new(provider),
                     project: Some("proj".into()),
                     title: None,
-                    started_at: Some("2026-12-25T10:00:00Z".into()),
-                    last_activity_at: Some("2026-12-25T10:00:00Z".into()),
+                    started_at: Some(recent.clone()),
+                    last_activity_at: Some(recent.clone()),
                     models: vec![model.into()],
                 },
             )
             .unwrap();
         }
+        let old = rec("e", "opencode", "openai", "gpt-5-mini", "s3", &ago(24 * 30), 1000, 100);
+        repo::insert_usage_record_counted(&db, &old).unwrap();
         let ov = opencode_overview(&db, 7).unwrap();
-        assert_eq!(ov.models.len(), 4, "four models, none merged");
+        assert_eq!(ov.overall.requests, 5, "the overall total is all-time");
+        assert_eq!(ov.models.len(), 4, "four models in range, none merged");
         assert_eq!(ov.providers.len(), 3);
         assert!(ov.quota_note.contains("provider level"));
     }

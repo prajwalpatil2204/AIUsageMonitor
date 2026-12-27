@@ -81,6 +81,19 @@ pub fn ensure_provider(db: &Database, id: &str, display_name: &str, kind: &str) 
     Ok(())
 }
 
+/// Inserts a provider row only when it does not exist yet. Never overwrites the
+/// display name seeded by an integration adapter.
+pub fn ensure_provider_insert_only(db: &Database, id: &str, display_name: &str, kind: &str) -> Result<()> {
+    let now = now_utc();
+    db.connection().execute(
+        "INSERT INTO providers(id, display_name, kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)
+         ON CONFLICT(id) DO NOTHING",
+        params![id, display_name, kind, now],
+    )?;
+    Ok(())
+}
+
 pub fn ensure_tool(db: &Database, id: &str, display_name: &str) -> Result<()> {
     db.connection().execute(
         "INSERT INTO ai_tools(id, display_name, created_at) VALUES (?1, ?2, ?3)
@@ -426,14 +439,49 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
         &q.label,
     );
 
-    let previous: Option<(Option<String>, Option<f64>)> = db
+    let freshness = match q.freshness {
+        DataFreshness::Fresh => "fresh",
+        DataFreshness::Stale => "stale",
+        DataFreshness::Unknown => "unknown",
+    };
+
+    // Latest stored observation of this window. The tuple carries every
+    // compared column plus `id`, so an unchanged reading can refresh the
+    // existing row instead of appending a duplicate snapshot.
+    type LatestSnapshot = (
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let latest: Option<LatestSnapshot> = db
         .connection()
         .query_row(
-            "SELECT resets_at, used_percent FROM quota_snapshots WHERE window_id = ?1 ORDER BY collected_at DESC, id DESC LIMIT 1",
+            "SELECT id, used_percent, remaining_percent, resets_at, observed_at, source, availability, plan, detail
+             FROM quota_snapshots WHERE window_id = ?1 ORDER BY collected_at DESC, id DESC LIMIT 1",
             [&wkey],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
         )
         .optional()?;
+    let previous: Option<(Option<String>, Option<f64>)> =
+        latest.as_ref().map(|s| (s.3.clone(), s.1));
 
     db.connection().execute(
         "INSERT INTO quota_windows(id, provider_id, account_id, tool_id, model_key, label, window_type, window_minutes, created_at, updated_at)
@@ -456,6 +504,24 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
         ],
     )?;
 
+    if let Some((id, used, remaining, resets_at, observed_at, source, availability, plan, detail)) = latest {
+        let identical = used == q.used_percent
+            && remaining == q.remaining_percent
+            && resets_at.as_deref() == q.resets_at.as_deref()
+            && observed_at.as_deref() == q.observed_at.as_deref()
+            && source == q.source.as_str()
+            && availability == q.availability.as_str()
+            && plan.as_deref() == q.plan.as_deref()
+            && detail.as_deref() == q.detail.as_deref();
+        if identical {
+            db.connection().execute(
+                "UPDATE quota_snapshots SET collected_at = ?2, freshness = ?3 WHERE id = ?1",
+                params![id, q.collected_at, freshness],
+            )?;
+            return Ok((false, None));
+        }
+    }
+
     let reset_event = detect_reset(&wkey, q, &previous);
 
     db.connection().execute(
@@ -472,11 +538,7 @@ pub fn insert_quota_snapshot(db: &Database, q: &QuotaRecord) -> Result<(bool, Op
             q.collected_at,
             q.source.as_str(),
             q.availability.as_str(),
-            match q.freshness {
-                DataFreshness::Fresh => "fresh",
-                DataFreshness::Stale => "stale",
-                DataFreshness::Unknown => "unknown",
-            },
+            freshness,
             q.plan,
             q.detail
         ],
@@ -864,6 +926,69 @@ mod tests {
         assert_eq!(resets, 1);
         let snaps: i64 = db.connection().query_row("SELECT COUNT(*) FROM quota_snapshots", [], |r| r.get(0)).unwrap();
         assert_eq!(snaps, 2, "quota history is append-only");
+    }
+
+    #[test]
+    fn ensure_provider_insert_only_never_renames_existing_provider() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_provider(&db, "anthropic", "Claude Code", "subscription").unwrap();
+        ensure_provider_insert_only(&db, "anthropic", "Anthropic", "api").unwrap();
+        let name: String = db
+            .connection()
+            .query_row("SELECT display_name FROM providers WHERE id = 'anthropic'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "Claude Code", "existing provider name is kept");
+        ensure_provider_insert_only(&db, "openai", "OpenAI", "api").unwrap();
+        let count: i64 = db.connection().query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 2, "missing provider row is still inserted");
+    }
+
+    #[test]
+    fn identical_quota_snapshot_updates_in_place() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_provider(&db, "openai-codex", "OpenAI Codex", "subscription").unwrap();
+        let mut q = QuotaRecord {
+            provider_id: ProviderId::new("openai-codex"),
+            provider_name: "OpenAI Codex".into(),
+            account_id: None,
+            plan: Some("plus".into()),
+            tool_id: Some(ToolId::new("codex-cli")),
+            model_id: None,
+            label: "5-hour limit".into(),
+            window_type: WindowType::FiveHour,
+            window_minutes: Some(300),
+            used_percent: Some(42.0),
+            remaining_percent: Some(58.0),
+            resets_at: Some("2026-12-25T15:00:00Z".into()),
+            collected_at: "2026-12-25T10:00:00Z".into(),
+            observed_at: Some("2026-12-25T10:00:00Z".into()),
+            source: QuotaSource::ProviderReported,
+            availability: Availability::Available,
+            freshness: DataFreshness::Fresh,
+            detail: None,
+        };
+        assert!(insert_quota_snapshot(&db, &q).unwrap().0);
+        // Same observation collected later: refresh in place, no new row.
+        q.collected_at = "2026-12-25T10:05:00Z".into();
+        q.freshness = DataFreshness::Stale;
+        let (inserted, reset) = insert_quota_snapshot(&db, &q).unwrap();
+        assert!(!inserted, "identical observation is not appended");
+        assert!(reset.is_none());
+        let snaps: i64 = db.connection().query_row("SELECT COUNT(*) FROM quota_snapshots", [], |r| r.get(0)).unwrap();
+        assert_eq!(snaps, 1);
+        let (collected_at, freshness): (String, String) = db
+            .connection()
+            .query_row("SELECT collected_at, freshness FROM quota_snapshots", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(collected_at, "2026-12-25T10:05:00Z");
+        assert_eq!(freshness, "stale");
+        // A changed detail is a new observation and gets its own row.
+        q.detail = Some("awaiting a new reading".into());
+        assert!(insert_quota_snapshot(&db, &q).unwrap().0);
+        let snaps: i64 = db.connection().query_row("SELECT COUNT(*) FROM quota_snapshots", [], |r| r.get(0)).unwrap();
+        assert_eq!(snaps, 2);
     }
 
     #[test]

@@ -90,6 +90,7 @@ export interface UsageTotals {
   totalTokens: number;
   reportedCostUsd: number;
   estimatedCostUsd: number;
+  unpricedRequests: number;
   firstTs: string | null;
   lastTs: string | null;
 }
@@ -107,6 +108,7 @@ export interface ModelUsageRow {
   totalTokens: number;
   reportedCostUsd: number;
   estimatedCostUsd: number;
+  unpricedRequests: number;
   lastUsedAt: string | null;
   tools: string[];
 }
@@ -122,6 +124,7 @@ export interface ProviderUsageRow {
   cacheWriteTokens: number;
   estimatedCostUsd: number;
   reportedCostUsd: number;
+  unpricedRequests: number;
   modelCount: number;
   lastUsedAt: string | null;
 }
@@ -160,6 +163,7 @@ export interface SessionRow {
   requests: number;
   totalTokens: number;
   estimatedCostUsd: number;
+  unpricedRequests: number;
 }
 
 export interface SessionDetail {
@@ -260,6 +264,7 @@ export interface LocalConsumption {
   totalTokens: number;
   estimatedCostUsd: number;
   reportedCostUsd: number;
+  unpricedRequests?: number;
   source: QuotaSource;
   note: string;
 }
@@ -280,6 +285,7 @@ export interface ModelDirectoryEntry {
   cacheWriteTokens: number;
   estimatedCostUsd: number;
   reportedCostUsd: number;
+  unpricedRequests: number;
   tools: string[];
   hasPrice: boolean;
 }

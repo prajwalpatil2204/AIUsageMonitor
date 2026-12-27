@@ -9,7 +9,7 @@
 //! **Honesty about quota:** GitHub reports *usage* through this endpoint but
 //! does not return the included monthly allowance of your plan. The used
 //! percentage is therefore only shown when you enter your plan's included
-//! allowance in Settings → Providers → GitHub Copilot (a documented,
+//! allowance in Providers → GitHub Copilot → Details (a documented,
 //! user-supplied plan parameter over provider-reported usage, labelled
 //! `locally-estimated`). Without it, real usage figures are shown and the
 //! percentage is reported as unavailable.
@@ -119,7 +119,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             sources,
             state: Some(IntegrationState::NeedsConfiguration),
             message: Some(
-                "Add a GitHub personal access token (billing read access) and your GitHub username in Settings → Providers → GitHub Copilot to import provider-reported Copilot usage."
+                "Add a GitHub personal access token (billing read access) and your GitHub username in Providers → GitHub Copilot → Details to import provider-reported Copilot usage."
                     .into(),
             ),
             capabilities: caps,
@@ -134,7 +134,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             detected: true,
             sources,
             state: Some(IntegrationState::NeedsConfiguration),
-            message: Some("Set your GitHub username (or organisation) in Settings → Providers → GitHub Copilot.".into()),
+            message: Some("Set your GitHub username (or organisation) in Providers → GitHub Copilot → Details.".into()),
             capabilities: caps,
             ..Default::default()
         };
@@ -231,7 +231,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                     QuotaSource::ProviderReported,
                     Availability::Unavailable,
                     "Monthly included usage".to_string(),
-                    format!("{detail_usage}. GitHub does not return your plan's included allowance — enter it in Settings → Providers → GitHub Copilot to see a percentage."),
+                    format!("{detail_usage}. GitHub does not return your plan's included allowance — enter it in Providers → GitHub Copilot → Details to see a percentage."),
                 ),
             };
 

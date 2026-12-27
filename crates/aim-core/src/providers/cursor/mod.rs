@@ -169,7 +169,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             sources,
             state: Some(IntegrationState::Blocked),
             message: Some(
-                "Cursor is installed, but Cursor publishes no usage API for individual plans — the included-usage percentage exists only behind the logged-in dashboard. If you have a team/enterprise Admin API key, add it in Settings → Providers → Cursor to import real spend and token usage."
+                "Cursor is installed, but Cursor publishes no usage API for individual plans — the included-usage percentage exists only behind the logged-in dashboard. If you have a team/enterprise Admin API key, add it in Providers → Cursor → Details to import real spend and token usage."
                     .into(),
             ),
             capabilities: caps,

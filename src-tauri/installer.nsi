@@ -1,5 +1,5 @@
 ; AI Usage Monitor — NSIS installer (per-user)
-; Build:  makensis -DVERSION=1.0.7 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons> \
+; Build:  makensis -DVERSION=1.0.8 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons> \
 ;          -DOUT_DIR=<abs out> src-tauri/installer.nsi
 ; The exe path comes from the cargo xwin release build; icons/BMPs live in
 ; src-tauri/icons. If MicrosoftEdgeWebview2Setup.exe sits next to this script
@@ -9,7 +9,7 @@ Unicode true
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "1.0.7"
+  !define VERSION "1.0.8"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..${PATH_SEP}target${PATH_SEP}x86_64-pc-windows-msvc${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"
@@ -46,7 +46,8 @@ VIAddVersionKey /LANG=1033 "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=1033 "FileDescription" "${APPNAME} installer"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
-VIAddVersionKey /LANG=1033 "LegalCopyright" "MIT License"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Prajwal Patil. MIT License"
+VIAddVersionKey /LANG=1033 "CompanyName" "Prajwal Patil"
 
 !define MUI_ICON   "${ICON_DIR}${PATH_SEP}icon.ico"
 !define MUI_UNICON "${ICON_DIR}${PATH_SEP}icon.ico"
@@ -100,7 +101,7 @@ webview_done:
   WriteRegStr HKCU "Software\${APPNAME}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayName" "${APPNAME}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "Publisher" "AI Usage Monitor"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "Publisher" "Prajwal Patil"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayIcon" "$INSTDIR\${EXEFILE}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "UninstallString" '"$INSTDIR\uninstall.exe"'

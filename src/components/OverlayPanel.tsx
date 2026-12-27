@@ -60,6 +60,26 @@ export function OverlayPanel() {
   const compact = data.compact;
   const blocks = data.overview.providers.filter((p) => !data.hiddenProviders.includes(p.providerId));
 
+  // Compact mode keeps the panel short: hide blocks with no number at all when
+  // at least one block has provider-reported data. If none has, show a short
+  // note plus the first block. Expanded mode always shows everything.
+  const hasNumber = (block: (typeof blocks)[number]) =>
+    block.quotas.some(
+      (q) => q.usedPercent !== null && q.availability !== "reset" && q.availability !== "unavailable",
+    );
+  let visibleBlocks = blocks;
+  let noLiveQuota = false;
+  if (compact && blocks.length > 0) {
+    const anyReported = blocks.some((b) => b.hasProviderReportedData && hasNumber(b));
+    if (anyReported) {
+      const withNumbers = blocks.filter(hasNumber);
+      if (withNumbers.length) visibleBlocks = withNumbers;
+    } else {
+      visibleBlocks = blocks.slice(0, 1);
+      noLiveQuota = true;
+    }
+  }
+
   return (
     <div className="h-full w-full flex items-end justify-end p-2 select-none">
       <div
@@ -92,10 +112,10 @@ export function OverlayPanel() {
                     : "bg-[color:var(--text-subtle)]",
               )}
             />
-            <span className="text-[11px] font-semibold tracking-wide truncate" data-tauri-drag-region>
-              AI USAGE MONITOR
+            <span className="text-[11px] font-semibold tracking-wide shrink-0 whitespace-nowrap" data-tauri-drag-region>
+              AI Usage
             </span>
-            <span className="text-[10px] text-subtle truncate" data-tauri-drag-region>
+            <span className="text-[10px] text-subtle whitespace-nowrap" data-tauri-drag-region>
               {data.status.collecting ? "collecting…" : `updated ${formatRelative(data.overview.generatedAt, now)}`}
             </span>
           </div>
@@ -144,7 +164,10 @@ export function OverlayPanel() {
             </p>
           ) : (
             <div className={classNames("flex flex-col", compact ? "gap-1.5" : "gap-2.5")}>
-              {blocks.map((block) => (
+              {noLiveQuota && (
+                <p className="text-[11px] text-muted px-1 leading-snug">No live quota available</p>
+              )}
+              {visibleBlocks.map((block) => (
                 <ProviderQuotaBlockView
                   key={block.providerId}
                   block={block}

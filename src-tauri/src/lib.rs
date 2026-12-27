@@ -8,7 +8,7 @@
 mod commands;
 
 use aim_core::db::Database;
-use aim_core::engine::{CollectSummary, Engine, MonitorStatus};
+use aim_core::engine::{CollectSummary, Engine, MonitorStatus, TRIGGER_FILE_CHANGE};
 use aim_core::paths::PathEnv;
 use aim_core::providers::common::http::UreqClient;
 use aim_core::scheduler::{Debouncer, Schedule, SingleFlight, provider_for_path};
@@ -135,10 +135,10 @@ pub fn run_collection(state: &Arc<AppState>, trigger: &str, only_provider: Optio
                     finished_at: aim_core::util_time::now_utc(),
                     duration_ms: outcome.duration_ms,
                     trigger: trigger.to_string(),
+                    total_usage_added: outcome.usage_added,
+                    total_quotas_added: outcome.quotas_added,
                     providers: vec![outcome],
                     notifications,
-                    total_usage_added: 0,
-                    total_quotas_added: 0,
                 },
                 None => CollectSummary {
                     started_at: aim_core::util_time::now_utc(),
@@ -166,12 +166,15 @@ pub fn run_collection(state: &Arc<AppState>, trigger: &str, only_provider: Optio
                 m.last_error = None;
                 m.collecting = false;
                 m.collecting_providers.clear();
-                m.providers_total = summary.providers.len();
-                m.providers_active = summary
-                    .providers
-                    .iter()
-                    .filter(|p| matches!(p.state, aim_core::types::IntegrationState::Active | aim_core::types::IntegrationState::Idle))
-                    .count();
+                // A single-provider run says nothing about the other providers.
+                if only_provider.is_none() {
+                    m.providers_total = summary.providers.len();
+                    m.providers_active = summary
+                        .providers
+                        .iter()
+                        .filter(|p| matches!(p.state, aim_core::types::IntegrationState::Active | aim_core::types::IntegrationState::Idle))
+                        .count();
+                }
             }
             dispatch_notifications(state, &summary.notifications);
         }
@@ -230,6 +233,19 @@ fn set_app_handle(app: AppHandle) {
 // Background scheduler + file watcher
 // ---------------------------------------------------------------------------
 
+/// How often the configured retention policy is applied.
+const RETENTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Deletes history older than the configured retention windows (0 = keep).
+fn apply_retention(state: &AppState) {
+    let Ok(db) = state.db.lock() else { return };
+    let result = state.engine(&db).apply_retention();
+    match result {
+        Ok((usage, quotas, history)) => tracing::info!(usage, quotas, history, "retention applied"),
+        Err(e) => tracing::warn!(error = %e, "retention failed"),
+    }
+}
+
 fn start_background_workers(state: Arc<AppState>) {
     // --- periodic scheduler ---
     let scheduler_state = state.clone();
@@ -239,6 +255,7 @@ fn start_background_workers(state: Arc<AppState>) {
             let mut schedule = Schedule::new(scheduler_state.settings().refresh_interval_secs);
             // First run shortly after startup so the dashboard is populated.
             let mut first = true;
+            let mut last_retention: Option<std::time::Instant> = None;
             loop {
                 let settings = scheduler_state.settings();
                 schedule.set_interval(settings.refresh_interval_secs);
@@ -248,9 +265,14 @@ fn start_background_workers(state: Arc<AppState>) {
                         m.collecting = true;
                         m.collecting_providers = aim_core::engine::provider_names().keys().cloned().collect();
                     }
-                    let _ = run_collection(&scheduler_state, if first { "startup" } else { "schedule" }, None);
+                    let succeeded = run_collection(&scheduler_state, if first { "startup" } else { "schedule" }, None).is_ok();
                     first = false;
                     schedule.record_run(chrono::Utc::now(), 0, 0);
+                    let retention_due = last_retention.map(|t| t.elapsed() >= RETENTION_INTERVAL).unwrap_or(true);
+                    if succeeded && retention_due {
+                        last_retention = Some(std::time::Instant::now());
+                        apply_retention(&scheduler_state);
+                    }
                 }
                 if let Ok(mut m) = scheduler_state.monitor.lock() {
                     m.next_run_at = Some(schedule.next_run_at(chrono::Utc::now()).to_rfc3339());
@@ -290,14 +312,19 @@ fn start_background_workers(state: Arc<AppState>) {
             }
             tracing::info!(watched, "file watcher started");
             let mut debouncer = Debouncer::new(3_000);
+            // Providers whose files changed since the last collection.
+            let mut changed: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
             loop {
                 match rx.recv_timeout(std::time::Duration::from_millis(500)) {
                     Ok(Ok(event)) => {
                         let now_ms = chrono::Utc::now().timestamp_millis();
-                        let relevant = event
+                        let affected: Vec<&'static str> = event
                             .paths
                             .iter()
-                            .any(|p| provider_for_path(&p.display().to_string()).is_some());
+                            .filter_map(|p| provider_for_path(&p.display().to_string()))
+                            .collect();
+                        let relevant = !affected.is_empty();
+                        changed.extend(affected);
                         if relevant && debouncer.notify_event(now_ms) {
                             tracing::debug!("source files changed; scheduling collection");
                         }
@@ -306,7 +333,14 @@ fn start_background_workers(state: Arc<AppState>) {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         let now_ms = chrono::Utc::now().timestamp_millis();
                         if debouncer.should_flush(now_ms) {
-                            let _ = run_collection(&watcher_state, "file-change", None);
+                            if watcher_state.single_flight.is_running() {
+                                // Another pass is busy: keep the change and try again.
+                                debouncer.notify_event(now_ms);
+                            } else {
+                                for id in std::mem::take(&mut changed) {
+                                    let _ = run_collection(&watcher_state, TRIGGER_FILE_CHANGE, Some(id.to_string()));
+                                }
+                            }
                         }
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -466,6 +500,9 @@ fn make_window_no_activate(window: &tauri::WebviewWindow) {
 // ---------------------------------------------------------------------------
 // Autostart + OS helpers
 // ---------------------------------------------------------------------------
+
+/// Passed by the Windows autostart entry so the app starts in the tray.
+const MINIMIZED_ARG: &str = "--minimized";
 
 pub fn autostart_enabled() -> bool {
     // Read the registry Run key directly so this works without an AppHandle.
@@ -690,7 +727,7 @@ pub fn run() {
     let state_for_setup = state.clone();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![MINIMIZED_ARG])))
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -776,10 +813,13 @@ pub fn run() {
 
             // Start minimized / overlay visibility from settings.
             let settings = state_for_setup.settings();
-            if settings.start_minimized {
+            let autostarted = std::env::args().any(|arg| arg == MINIMIZED_ARG);
+            if autostarted || settings.start_minimized {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
+            }
+            if settings.start_minimized && !autostarted {
                 // Tell the user where the app went instead of a black hole.
                 let _ = app
                     .notification()

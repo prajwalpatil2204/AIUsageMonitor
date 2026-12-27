@@ -56,7 +56,7 @@ jobs:
           Get-ChildItem "$repo\src-tauri\icons" | Select-Object Name, Length
           $nsisArgs = @(
             '-V4',
-            '-DVERSION=1.0.7',
+            '-DVERSION=1.0.8',
             "-DEXE_PATH=$repo\ai-usage-monitor.exe",
             "-DICON_DIR=$repo\src-tauri\icons",
             "-DOUT_DIR=$repo\release",

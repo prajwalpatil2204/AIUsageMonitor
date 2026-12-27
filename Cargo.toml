@@ -3,7 +3,8 @@ resolver = "2"
 members = ["crates/aim-core", "crates/aim-cli", "src-tauri"]
 
 [workspace.package]
-version = "1.0.7"
+version = "1.0.8"
+authors = ["Prajwal Patil"]
 edition = "2021"
 rust-version = "1.82"
 license = "MIT"

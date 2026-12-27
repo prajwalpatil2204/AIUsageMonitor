@@ -64,6 +64,25 @@ describe("QuotaRow", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("does not show 0% used · 100% left after a window resets", () => {
+    render(
+      <QuotaRow
+        quota={makeQuota({
+          usedPercent: 0,
+          remainingPercent: 100,
+          availability: "reset",
+          resetsAt: null,
+          detail: "Window reset at 13:00",
+        })}
+      />,
+    );
+    // The old reading must not be presented as a fresh 0% / 100% left.
+    expect(screen.queryByText((c) => c.includes("%"))).not.toBeInTheDocument();
+    expect(screen.getAllByText(/reset, no new reading/i).length).toBeGreaterThan(0);
+    // The backend's own detail text is kept.
+    expect(screen.getByText("Window reset at 13:00")).toBeInTheDocument();
+  });
+
   it("flags the tightest quota with a Tightest badge", () => {
     render(
       <QuotaRow

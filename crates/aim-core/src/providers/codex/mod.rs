@@ -276,7 +276,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             DISPLAY_NAME,
             TOOL_ID,
             sources,
-            "No Codex session data found (looked for ~/.codex/sessions). Run Codex (CLI or desktop app) once, or set a custom directory in Settings → Providers.",
+            "No Codex session data found (looked for ~/.codex/sessions). Run Codex (CLI or desktop app) once, or set a custom directory on the Providers page.",
             caps,
         );
     }

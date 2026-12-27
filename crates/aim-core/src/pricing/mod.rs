@@ -12,11 +12,12 @@
 
 use crate::db::Database;
 use crate::error::Result;
-use crate::models::{bare_model_name, match_key};
+use crate::models::{bare_model_name, match_key, matches_model_pattern};
 use crate::types::{QuotaSource, TokenCounts};
 use crate::util_time::now_utc;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +80,11 @@ pub struct ResolvedPrice {
 /// is labelled an estimate in the UI.
 pub const BUILTIN_PRICE_DATE: &str = "2026-01-01T00:00:00Z";
 
+/// Effective date of user prices: before any usage, and different from
+/// [`BUILTIN_PRICE_DATE`] so a user price is stored next to the built-in row for
+/// the same model instead of colliding with it, and can be removed again.
+pub const USER_PRICE_DATE: &str = "2020-01-01T00:00:00Z";
+
 pub fn builtin_prices() -> Vec<(&'static str, &'static str, Price)> {
     vec![
         // (model pattern, note, price)
@@ -109,6 +115,39 @@ pub fn builtin_prices() -> Vec<(&'static str, &'static str, Price)> {
         ("kimi-k2", "Moonshot list price", Price::usd(0.60, 2.50, 0.0, 0.15)),
         ("mistral-large", "Mistral list price", Price::usd(2.0, 6.0, 0.0, 0.20)),
         ("devstral", "Mistral list price", Price::usd(0.40, 2.0, 0.0, 0.04)),
+        // Base-tier list prices below: 5-minute cache writes, short context.
+        // (claude-haiku-5-5 is intentionally absent: its price depends on
+        // prompt size, so there is no single list price.)
+        ("claude-fable-5-2", "Anthropic list price", Price::usd(8.0, 40.0, 10.0, 0.20)),
+        ("claude-fable-5-1", "Anthropic list price", Price::usd(10.0, 50.0, 12.5, 0.25)),
+        ("claude-fable-5", "Anthropic list price", Price::usd(10.0, 50.0, 12.5, 1.0)),
+        ("claude-opus-5-6", "Anthropic list price", Price::usd(4.0, 20.0, 5.0, 0.20)),
+        ("claude-opus-5-5", "Anthropic list price", Price::usd(4.0, 20.0, 5.0, 0.20)),
+        ("claude-opus-5", "Anthropic list price", Price::usd(5.0, 25.0, 6.25, 0.50)),
+        ("claude-opus-4-8", "Anthropic list price", Price::usd(5.0, 25.0, 6.25, 0.50)),
+        ("claude-opus-4-7", "Anthropic list price", Price::usd(5.0, 25.0, 6.25, 0.50)),
+        ("claude-opus-4-6", "Anthropic list price", Price::usd(5.0, 25.0, 6.25, 0.50)),
+        ("claude-sonnet-5-6", "Anthropic list price", Price::usd(2.0, 10.0, 2.5, 0.10)),
+        ("claude-sonnet-5-5", "Anthropic list price", Price::usd(2.0, 10.0, 2.5, 0.10)),
+        ("claude-sonnet-5", "Anthropic list price", Price::usd(2.0, 10.0, 2.5, 0.20)),
+        ("claude-sonnet-4-6", "Anthropic list price", Price::usd(3.0, 15.0, 3.75, 0.30)),
+        ("gpt-5.3-codex", "OpenAI list price", Price::usd(1.75, 14.0, 0.0, 0.175)),
+        ("gpt-5.5", "OpenAI list price", Price::usd(5.0, 30.0, 0.0, 0.50)),
+        ("gpt-5.4", "OpenAI list price", Price::usd(2.5, 15.0, 0.0, 0.25)),
+        ("gpt-5.4-mini", "OpenAI list price", Price::usd(0.75, 4.5, 0.0, 0.075)),
+        ("gpt-5.2", "OpenAI list price", Price::usd(1.75, 14.0, 0.0, 0.175)),
+        ("gpt-5.1", "OpenAI list price", Price::usd(1.25, 10.0, 0.0, 0.125)),
+        ("gpt-5.6-sol", "OpenAI list price", Price::usd(5.0, 30.0, 6.25, 0.50)),
+        ("gpt-5.6-terra", "OpenAI list price", Price::usd(2.0, 12.0, 2.5, 0.20)),
+        ("gpt-5.6-luna", "OpenAI list price", Price::usd(0.2, 1.2, 0.25, 0.02)),
+        ("gpt-6.3-astra", "OpenAI list price", Price::usd(8.0, 40.0, 10.0, 0.40)),
+        ("gpt-6.2-astra", "OpenAI list price", Price::usd(8.0, 40.0, 10.0, 0.40)),
+        ("gpt-6-astra", "OpenAI list price", Price::usd(10.0, 50.0, 12.5, 1.0)),
+        ("gpt-6.2-sol", "OpenAI list price", Price::usd(2.0, 10.0, 2.5, 0.10)),
+        ("gpt-6.1-sol", "OpenAI list price", Price::usd(2.0, 10.0, 2.5, 0.10)),
+        ("gpt-6-sol", "OpenAI list price", Price::usd(2.0, 10.0, 2.5, 0.20)),
+        ("gpt-6.1-terra", "OpenAI list price", Price::usd(1.0, 5.0, 1.25, 0.05)),
+        ("gpt-6-luna", "OpenAI list price", Price::usd(0.1, 0.5, 0.125, 0.01)),
     ]
 }
 
@@ -130,9 +169,12 @@ pub fn seed_builtin_prices(db: &Database) -> Result<usize> {
 
 /// Resolves the price for a model at a point in time.
 ///
-/// Order: user-defined price for this provider → user-defined wildcard price →
-/// built-in table. Returns `None` when nothing matches, in which case the cost
-/// is reported as unavailable (never zero-by-accident, never guessed).
+/// Order: user-defined prices (this provider, then wildcard) → built-in
+/// table. User patterns keep `contains` matching; built-in patterns must match
+/// exactly (optionally with a date/`-latest` suffix, `.`/`-` equivalent), so
+/// `gpt-5.5` is never priced as `gpt-5`. Returns `None` when nothing matches,
+/// in which case the cost is reported as unavailable (never zero-by-accident,
+/// never guessed).
 pub fn resolve_price(db: &Database, provider_id: &str, model_id: &str, at: Option<&str>) -> Result<Option<ResolvedPrice>> {
     let when = at.unwrap_or(&now_utc()).to_string();
     let key = match_key(model_id);
@@ -143,8 +185,8 @@ pub fn resolve_price(db: &Database, provider_id: &str, model_id: &str, at: Optio
                 cache_read_per_mtok, source, note
          FROM pricing_history
          WHERE effective_from <= ?1 AND (provider_id = ?2 OR provider_id = '*')
-         ORDER BY CASE WHEN provider_id = ?2 THEN 0 ELSE 1 END,
-                  CASE WHEN source = 'user' THEN 0 ELSE 1 END,
+         ORDER BY CASE WHEN source = 'user' THEN 0 ELSE 1 END,
+                  CASE WHEN provider_id = ?2 THEN 0 ELSE 1 END,
                   LENGTH(model_pattern) DESC,
                   effective_from DESC",
     )?;
@@ -163,11 +205,17 @@ pub fn resolve_price(db: &Database, provider_id: &str, model_id: &str, at: Optio
         candidates.push(row?);
     }
     for (_, pattern, effective_from, price, source, note) in candidates {
-        let p = pattern.to_lowercase();
-        if key.contains(&p) || bare.contains(&p) {
+        let user = source == "user";
+        let matched = if user {
+            let p = pattern.to_lowercase();
+            key.contains(&p) || bare.contains(&p)
+        } else {
+            matches_model_pattern(&bare, &pattern)
+        };
+        if matched {
             return Ok(Some(ResolvedPrice {
                 price,
-                origin: if source == "user" { PriceOrigin::User } else { PriceOrigin::Builtin },
+                origin: if user { PriceOrigin::User } else { PriceOrigin::Builtin },
                 matched_pattern: pattern,
                 effective_from,
                 note,
@@ -236,18 +284,17 @@ pub fn estimate_cost(
     }
 }
 
-/// Adds or updates a user-defined price.
+/// Adds or replaces a user-defined price. It applies to all recorded usage.
 pub fn upsert_user_price(db: &Database, provider_id: &str, model_pattern: &str, price: Price) -> Result<()> {
+    db.connection().execute(
+        "DELETE FROM pricing_history WHERE source = 'user' AND provider_id = ?1 AND model_pattern = ?2",
+        params![provider_id, model_pattern],
+    )?;
     db.connection().execute(
         "INSERT INTO pricing_history(provider_id, model_pattern, effective_from, input_per_mtok, output_per_mtok,
              cache_write_per_mtok, cache_read_per_mtok, currency, source, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'USD', 'user', 'Added by user')
-         ON CONFLICT(provider_id, model_pattern, effective_from) DO UPDATE SET
-             input_per_mtok = excluded.input_per_mtok,
-             output_per_mtok = excluded.output_per_mtok,
-             cache_write_per_mtok = excluded.cache_write_per_mtok,
-             cache_read_per_mtok = excluded.cache_read_per_mtok",
-        params![provider_id, model_pattern, now_utc(), price.input_per_mtok, price.output_per_mtok, price.cache_write_per_mtok, price.cache_read_per_mtok],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'USD', 'user', 'Added by user')",
+        params![provider_id, model_pattern, USER_PRICE_DATE, price.input_per_mtok, price.output_per_mtok, price.cache_write_per_mtok, price.cache_read_per_mtok],
     )?;
     Ok(())
 }
@@ -297,6 +344,108 @@ pub fn list_prices(db: &Database) -> Result<Vec<PriceRow>> {
 pub fn delete_price(db: &Database, id: i64) -> Result<()> {
     db.connection().execute("DELETE FROM pricing_history WHERE id = ?1 AND source = 'user'", [id])?;
     Ok(())
+}
+
+/// Recomputes `estimated_cost_usd` and `cost_source` for every usage record
+/// without a positive reported cost, using the same rules as
+/// `usage::enrich` (no estimate when the model has no price or no tokens).
+/// Then rebuilds the daily rollups. Returns the number of records examined.
+pub fn reprice_usage(db: &Database) -> Result<usize> {
+    let tx = db.connection().unchecked_transaction()?;
+    let rows: Vec<(i64, String, String, String, i64, i64, i64, i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, provider_id, model_id, ts, input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, reasoning_tokens
+             FROM usage_records
+             WHERE COALESCE(reported_cost_usd, 0) <= 0",
+        )?;
+        let mapped = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row?);
+        }
+        out
+    };
+    if rows.is_empty() {
+        tx.commit()?;
+        return Ok(0);
+    }
+
+    // Prices are effective-dated, so cache a (provider, model) resolution only
+    // when the earliest and latest usage of that model resolve to the same row.
+    let mut bounds: HashMap<(String, String), (String, String)> = HashMap::new();
+    for (_, provider_id, model_id, ts, ..) in &rows {
+        let entry = bounds
+            .entry((provider_id.clone(), model_id.clone()))
+            .or_insert_with(|| (ts.clone(), ts.clone()));
+        if *ts < entry.0 {
+            entry.0 = ts.clone();
+        }
+        if *ts > entry.1 {
+            entry.1 = ts.clone();
+        }
+    }
+    let mut cache: HashMap<(String, String), Option<ResolvedPrice>> = HashMap::new();
+    for ((provider_id, model_id), (min_ts, max_ts)) in &bounds {
+        let earliest = resolve_price(db, provider_id.as_str(), model_id.as_str(), Some(min_ts.as_str()))?;
+        let latest = resolve_price(db, provider_id.as_str(), model_id.as_str(), Some(max_ts.as_str()))?;
+        let stable = match (&earliest, &latest) {
+            (Some(a), Some(b)) => {
+                a.matched_pattern == b.matched_pattern
+                    && a.effective_from == b.effective_from
+                    && a.origin == b.origin
+                    && a.price == b.price
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if stable {
+            cache.insert((provider_id.clone(), model_id.clone()), earliest);
+        }
+    }
+
+    let mut updated = 0usize;
+    for (id, provider_id, model_id, ts, input, output, cache_read, cache_write, reasoning) in &rows {
+        let key = (provider_id.clone(), model_id.clone());
+        let resolved = match cache.get(&key) {
+            Some(cached) => cached.as_ref().map(|r| r.price),
+            None => resolve_price(db, provider_id, model_id, Some(ts))?.map(|r| r.price),
+        };
+        let tokens = TokenCounts {
+            input: *input,
+            output: *output,
+            cache_read: *cache_read,
+            cache_write: *cache_write,
+            reasoning: *reasoning,
+        };
+        let (estimated_cost_usd, cost_source) = if tokens.is_empty() {
+            (None, QuotaSource::Unavailable)
+        } else if let Some(price) = resolved {
+            (Some(price.cost_of(&tokens)), QuotaSource::ApiEquivalentCost)
+        } else {
+            (None, QuotaSource::Unavailable)
+        };
+        tx.execute(
+            "UPDATE usage_records SET estimated_cost_usd = ?2, cost_source = ?3 WHERE id = ?1",
+            params![id, estimated_cost_usd, cost_source.as_str()],
+        )?;
+        updated += 1;
+    }
+    tx.commit()?;
+    crate::db::repo::rebuild_daily_rollups(db)?;
+    Ok(updated)
 }
 
 /// Formats a USD amount for display; keeps small amounts readable.
@@ -377,6 +526,74 @@ mod tests {
         let resolved = resolve_price(&db, "anthropic", "claude-opus-4-5", None).unwrap().unwrap();
         assert_eq!(resolved.origin, PriceOrigin::User);
         assert!((resolved.price.input_per_mtok - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn user_price_for_any_provider_sits_next_to_the_builtin_row() {
+        let db = Database::open_in_memory().unwrap();
+        seed_builtin_prices(&db).unwrap();
+        let before = list_prices(&db).unwrap().len();
+        upsert_user_price(&db, "*", "gpt-5.5", Price::usd(1.0, 2.0, 0.5, 0.1)).unwrap();
+        upsert_user_price(&db, "*", "gpt-5.5", Price::usd(3.0, 4.0, 0.5, 0.1)).unwrap();
+        let rows = list_prices(&db).unwrap();
+        assert_eq!(rows.len(), before + 1, "saved again: replaced, and the built-in row is kept");
+        let resolved = resolve_price(&db, "openai", "gpt-5.5", None).unwrap().unwrap();
+        assert_eq!(resolved.origin, PriceOrigin::User);
+        assert!((resolved.price.input_per_mtok - 3.0).abs() < 1e-9);
+
+        let user = rows.iter().find(|r| r.source == "user").unwrap();
+        delete_price(&db, user.id).unwrap();
+        let resolved = resolve_price(&db, "openai", "gpt-5.5", None).unwrap().unwrap();
+        assert_eq!(resolved.origin, PriceOrigin::Builtin);
+        assert!((resolved.price.input_per_mtok - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn versions_are_not_priced_as_their_family() {
+        let db = Database::open_in_memory().unwrap();
+        seed_builtin_prices(&db).unwrap();
+        let resolved = resolve_price(&db, "openai", "gpt-5.5", None).unwrap().unwrap();
+        assert_eq!(resolved.matched_pattern, "gpt-5.5");
+        assert!((resolved.price.output_per_mtok - 30.0).abs() < 1e-9);
+        assert!(resolve_price(&db, "openai", "gpt-5.9-foo", None).unwrap().is_none());
+    }
+
+    #[test]
+    fn repricing_corrects_existing_usage() {
+        let db = Database::open_in_memory().unwrap();
+        seed_builtin_prices(&db).unwrap();
+        crate::db::repo::ensure_provider(&db, "openai", "OpenAI", "api").unwrap();
+        for (key, model, reported, estimated) in [
+            ("a", "gpt-5.5", None, Some(1.25)),
+            ("b", "gpt-5.9-foo", None, Some(1.25)),
+            ("c", "gpt-5", Some(0.42), Some(0.42)),
+        ] {
+            let record = crate::types::UsageRecord {
+                dedupe_key: key.into(),
+                tool_id: crate::types::ToolId::new("codex-cli"),
+                provider_id: crate::types::ProviderId::new("openai"),
+                model_id: model.into(),
+                model_display_name: model.into(),
+                session_id: None,
+                request_id: Some(key.into()),
+                project: None,
+                timestamp: "2026-12-25T10:00:00Z".into(),
+                tokens: TokenCounts { input: 1_000_000, ..Default::default() },
+                reported_cost_usd: reported,
+                estimated_cost_usd: estimated,
+                cost_source: QuotaSource::ApiEquivalentCost,
+            };
+            crate::db::repo::insert_usage_record_counted(&db, &record).unwrap();
+        }
+        assert_eq!(reprice_usage(&db).unwrap(), 2, "a reported cost is left alone");
+        let cost = |model: &str| -> Option<f64> {
+            db.connection()
+                .query_row("SELECT estimated_cost_usd FROM usage_records WHERE model_id = ?1", [model], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(cost("gpt-5.5"), Some(5.0));
+        assert_eq!(cost("gpt-5.9-foo"), None, "no price instead of a borrowed one");
+        assert_eq!(cost("gpt-5"), Some(0.42));
     }
 
     #[test]

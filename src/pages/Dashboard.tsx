@@ -1,31 +1,65 @@
+import { useState } from "react";
 import type { DashboardSummary, MonitorStatus, QuotaOverview, ProviderInfo } from "../types";
 import { api } from "../services/ipc";
-import { useNow, usePolling } from "../hooks";
-import { Banner, Card, EmptyState, PageHeader, SectionHeading, StatTile, Badge } from "../components/ui";
+import { useNow, usePolling, useShowCostEstimates } from "../hooks";
+import { Banner, Card, Cost, EmptyState, PageHeader, SectionHeading, StatTile, Badge } from "../components/ui";
 import { ProviderQuotaBlockView } from "../components/QuotaCard";
 import { CostTrendChart, TokenTrendChart } from "../charts";
 import {
+  costDisplay,
   formatNumber,
   formatRelative,
   formatTokens,
-  formatUsd,
   integrationStateLabel,
+  providerActivityText,
 } from "../services/format";
 import { Activity, AlertTriangle, Boxes, Cpu, Gauge, RefreshCw, Timer } from "lucide-react";
 
 export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId: string) => void }) {
   const now = useNow(1000);
+  const showCostEstimates = useShowCostEstimates();
   const summary = usePolling(() => api.dashboardSummary(), 10_000, []);
   const quota = usePolling(() => api.quotaOverview(), 10_000, []);
   const providers = usePolling(() => api.providers(), 30_000, []);
   const status = usePolling(() => api.monitorStatus(), 5_000, []);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const s: DashboardSummary | null = summary.data;
   const q: QuotaOverview | null = quota.data;
   const st: MonitorStatus | null = status.data;
   const providerList: ProviderInfo[] = providers.data ?? [];
   const activeProviders = providerList.filter((p) => p.state === "active" || p.state === "idle");
-  const needsAttention = providerList.filter((p) => p.state === "error" || p.state === "blocked" || p.state === "needs-configuration");
+  // Optional integrations that were never set up ("needs-configuration") are
+  // not problems; only real errors and restrictions need attention.
+  const needsAttention = providerList.filter((p) => p.state === "error" || p.state === "blocked");
+
+  const syncNow = async () => {
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      await api.collectNow();
+    } catch (e) {
+      setSyncError(e instanceof Error ? e.message : String(e));
+    } finally {
+      summary.refresh();
+      quota.refresh();
+      providers.refresh();
+      status.refresh();
+      setSyncing(false);
+    }
+  };
+
+  const cost7d = costDisplay(
+    {
+      reportedCostUsd: s?.last7Days.reportedCostUsd,
+      estimatedCostUsd: s?.last7Days.estimatedCostUsd,
+      requests: s?.last7Days.requests,
+      unpricedRequests: s?.last7Days.unpricedRequests,
+    },
+    { showEstimates: showCostEstimates },
+  );
+  const remainingKnown = q?.mostRestrictiveRemainingPercent !== null && q?.mostRestrictiveRemainingPercent !== undefined;
 
   return (
     <div className="animate-in">
@@ -81,18 +115,20 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
         <div className="flex flex-col gap-4">
           <StatTile
             label="Remaining (tightest window)"
-            value={
-              q?.mostRestrictiveRemainingPercent !== null && q?.mostRestrictiveRemainingPercent !== undefined
-                ? `${q.mostRestrictiveRemainingPercent.toFixed(0)}%`
-                : "—"
+            value={remainingKnown ? `${q!.mostRestrictiveRemainingPercent!.toFixed(0)}%` : "—"}
+            hint={
+              !remainingKnown
+                ? "No current reading"
+                : q?.mostRestrictiveLabel
+                  ? `${q.providers.find((p) => p.providerId === q.mostRestrictiveProvider)?.providerName ?? ""} · ${q.mostRestrictiveLabel}`
+                  : "No provider-reported window"
             }
-            hint={q?.mostRestrictiveLabel ? `${q.providers.find((p) => p.providerId === q.mostRestrictiveProvider)?.providerName ?? ""} · ${q.mostRestrictiveLabel}` : "No provider-reported window"}
             tone={
-              q?.mostRestrictiveRemainingPercent === null || q?.mostRestrictiveRemainingPercent === undefined
+              !remainingKnown
                 ? "default"
-                : q.mostRestrictiveRemainingPercent <= 10
+                : q!.mostRestrictiveRemainingPercent! <= 10
                   ? "danger"
-                  : q.mostRestrictiveRemainingPercent <= 25
+                  : q!.mostRestrictiveRemainingPercent! <= 25
                     ? "warn"
                     : "ok"
             }
@@ -129,8 +165,8 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
         />
         <StatTile
           label="API-equivalent cost (7d)"
-          value={formatUsd(s?.last7Days.estimatedCostUsd ?? 0)}
-          hint="Estimate from list prices, not your bill"
+          value={cost7d.text}
+          hint={cost7d.hint ?? "Estimate from list prices, not your bill"}
         />
         <StatTile
           label="Sessions (24h)"
@@ -144,15 +180,17 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
         <Card className="xl:col-span-2">
           <SectionHeading title="Token usage · last 14 days" subtitle="Input, output and cache tokens from every connected tool." />
           {s && s.series14d.length ? (
-            <TokenTrendChart data={s.series14d} />
+            <TokenTrendChart data={s.series14d} bucket="day" />
           ) : (
             <EmptyState title="No usage recorded yet" description="Once a collector reads your local AI tool data, your token history appears here." />
           )}
         </Card>
         <Card>
           <SectionHeading title="Cost trend" subtitle="API-equivalent estimates vs. provider-reported cost." />
-          {s && s.series14d.length ? (
-            <CostTrendChart data={s.series14d} height={220} />
+          {!showCostEstimates ? (
+            <EmptyState title="Cost estimates are turned off in Settings" />
+          ) : s && s.series14d.length ? (
+            <CostTrendChart data={s.series14d} height={220} bucket="day" />
           ) : (
             <EmptyState title="No cost data yet" />
           )}
@@ -176,7 +214,13 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
                   <div className="text-right shrink-0">
                     <div className="text-[13px] tabular font-medium">{formatTokens(m.totalTokens)}</div>
                     <div className="text-[11px] text-subtle tabular">
-                      {m.requests} req · {formatUsd(m.reportedCostUsd || m.estimatedCostUsd)}
+                      {m.requests} req ·{" "}
+                      <Cost
+                        reportedCostUsd={m.reportedCostUsd}
+                        estimatedCostUsd={m.estimatedCostUsd}
+                        requests={m.requests}
+                        unpricedRequests={m.unpricedRequests}
+                      />
                     </div>
                   </div>
                 </div>
@@ -205,7 +249,14 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-[13px] tabular font-medium">{formatTokens(p.totalTokens)}</div>
-                    <div className="text-[11px] text-subtle tabular">{formatUsd(p.reportedCostUsd || p.estimatedCostUsd)}</div>
+                    <div className="text-[11px] text-subtle tabular">
+                      <Cost
+                        reportedCostUsd={p.reportedCostUsd}
+                        estimatedCostUsd={p.estimatedCostUsd}
+                        requests={p.requests}
+                        unpricedRequests={p.unpricedRequests}
+                      />
+                    </div>
                   </div>
                 </div>
               ))}
@@ -222,11 +273,16 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
           title="Integration health"
           subtitle="What each integration can actually deliver on this machine."
           actions={
-            <button className="btn" onClick={() => api.collectNow()}>
-              <RefreshCw size={13} /> Sync now
+            <button className="btn" onClick={syncNow} disabled={syncing}>
+              <RefreshCw size={13} className={syncing ? "animate-spin" : undefined} /> {syncing ? "Syncing…" : "Sync now"}
             </button>
           }
         />
+        {syncError && (
+          <div className="mb-3">
+            <Banner tone="danger">Sync failed: {syncError}</Banner>
+          </div>
+        )}
         {needsAttention.length > 0 && (
           <div className="mb-3">
             <Banner tone="warn">
@@ -261,7 +317,7 @@ export function DashboardPage({ onOpenProvider }: { onOpenProvider: (providerId:
               </div>
               <p className="text-[11px] text-muted mt-1 line-clamp-2 leading-relaxed">{p.message ?? p.description}</p>
               <div className="text-[10px] text-subtle mt-1.5">
-                {p.lastSuccessAt ? `Last read ${formatRelative(p.lastSuccessAt, now)}` : "Not read yet"}
+                {providerActivityText(p, now, "Last read")}
               </div>
             </button>
           ))}

@@ -12,6 +12,7 @@ import type {
   MonitorStatus,
   OpenCodeOverview,
   OverlayData,
+  PriceRow,
   ProviderInfo,
   QuotaOverview,
 } from "../types";
@@ -215,6 +216,7 @@ const emptyTotals = {
   totalTokens: 0,
   reportedCostUsd: 0,
   estimatedCostUsd: 0,
+  unpricedRequests: 0,
   firstTs: null,
   lastTs: null,
 };
@@ -229,6 +231,7 @@ const sampleTotals = {
   totalTokens: 2_950_000,
   reportedCostUsd: 0,
   estimatedCostUsd: 4.21,
+  unpricedRequests: 0,
   firstTs: daysAgo(7),
   lastTs: iso(now),
 };
@@ -253,6 +256,7 @@ const dashboard: DashboardSummary = {
       totalTokens: 1_672_000,
       reportedCostUsd: 0,
       estimatedCostUsd: 2.4,
+      unpricedRequests: 0,
       lastUsedAt: iso(now),
       tools: ["claude-code"],
     },
@@ -269,6 +273,7 @@ const dashboard: DashboardSummary = {
       totalTokens: 74_000,
       reportedCostUsd: 0.03,
       estimatedCostUsd: 0.03,
+      unpricedRequests: 0,
       lastUsedAt: iso(now),
       tools: ["opencode"],
     },
@@ -285,6 +290,7 @@ const dashboard: DashboardSummary = {
       totalTokens: 44_000,
       reportedCostUsd: 0,
       estimatedCostUsd: 0.02,
+      unpricedRequests: 0,
       lastUsedAt: iso(now),
       tools: ["opencode"],
     },
@@ -301,6 +307,7 @@ const dashboard: DashboardSummary = {
       cacheWriteTokens: 160_000,
       estimatedCostUsd: 2.4,
       reportedCostUsd: 0,
+      unpricedRequests: 0,
       modelCount: 1,
       lastUsedAt: iso(now),
     },
@@ -315,6 +322,7 @@ const dashboard: DashboardSummary = {
       cacheWriteTokens: 0,
       estimatedCostUsd: 0.05,
       reportedCostUsd: 0.03,
+      unpricedRequests: 0,
       modelCount: 2,
       lastUsedAt: iso(now),
     },
@@ -324,7 +332,7 @@ const dashboard: DashboardSummary = {
     d.setDate(d.getDate() - (13 - i));
     const base = 60_000 + Math.round(Math.abs(Math.sin(i / 2)) * 220_000);
     return {
-      bucket: d.toISOString().slice(0, 10),
+      bucket: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
       requests: 2 + (i % 5),
       inputTokens: Math.round(base * 0.3),
       outputTokens: Math.round(base * 0.15),
@@ -452,7 +460,7 @@ const monitorStatus: MonitorStatus = {
   collectingProviders: [],
 };
 
-const settings: AppSettings = {
+let settings: AppSettings = {
   refreshIntervalSecs: 120,
   staleAfterSecs: 1800,
   startWithWindows: false,
@@ -493,13 +501,19 @@ const settings: AppSettings = {
 
 const overlay: OverlayData = {
   overview: quotaOverview,
-  compact: false,
-  showResetTimes: true,
-  showProgressBars: true,
-  hiddenProviders: [],
+  compact: settings.overlay.compact,
+  showResetTimes: settings.overlay.showResetTimes,
+  showProgressBars: settings.overlay.showProgressBars,
+  hiddenProviders: settings.overlay.hiddenProviders,
   status: monitorStatus,
   updatedAt: iso(now),
 };
+
+// Preview-only in-memory state so the pricing form, overlay toggles and
+// autostart switch behave like the real backend while developing in a browser.
+let previewPrices: PriceRow[] = [];
+let previewAutostart = false;
+let nextPriceId = 1;
 
 const opencode: OpenCodeOverview = {
   generatedAt: iso(now),
@@ -517,6 +531,7 @@ const opencode: OpenCodeOverview = {
       cacheWriteTokens: 0,
       estimatedCostUsd: 0.05,
       reportedCostUsd: 0.03,
+      unpricedRequests: 0,
       modelCount: 2,
       lastUsedAt: iso(now),
     },
@@ -536,6 +551,7 @@ const opencode: OpenCodeOverview = {
       requests: 14,
       totalTokens: 74_000,
       estimatedCostUsd: 0.04,
+      unpricedRequests: 0,
     },
   ],
   series: dashboard.series14d,
@@ -552,8 +568,19 @@ const opencode: OpenCodeOverview = {
   ],
 };
 
-export async function previewApi<T>(command: string, _args?: Record<string, unknown>): Promise<T> {
+export async function previewApi<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const empty = { ...emptyTotals };
+  const daysArg = Number(args?.days);
+  const rangeDays = Number.isFinite(daysArg) && daysArg > 0 ? daysArg : 30;
+  const bucketTime = (bucket: string) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(bucket);
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : 0;
+  };
+  const withinRange = (isoText: string | null | undefined, days: number) => {
+    if (!isoText) return false;
+    const t = new Date(isoText).getTime();
+    return Number.isFinite(t) && t >= now.getTime() - days * 86_400_000;
+  };
   switch (command) {
     case "get_dashboard_summary":
       return dashboard as unknown as T;
@@ -583,6 +610,7 @@ export async function previewApi<T>(command: string, _args?: Record<string, unkn
             totalTokens: 240_000,
             estimatedCostUsd: 0.42,
             reportedCostUsd: 0,
+            unpricedRequests: 0,
             source: "locally-estimated",
             note: "Measured from local usage records — this is consumption, not a subscription quota",
           },
@@ -606,6 +634,7 @@ export async function previewApi<T>(command: string, _args?: Record<string, unkn
         cacheWriteTokens: m.cacheWriteTokens,
         estimatedCostUsd: m.estimatedCostUsd,
         reportedCostUsd: m.reportedCostUsd,
+        unpricedRequests: 0,
         tools: m.tools,
         hasPrice: true,
       })) as unknown as T;
@@ -619,8 +648,11 @@ export async function previewApi<T>(command: string, _args?: Record<string, unkn
         modelSeries: [],
         range: { from: daysAgo(14), to: iso(now), days: 14 },
       } as unknown as T;
-    case "get_sessions":
-      return opencode.sessions as unknown as T;
+    case "get_sessions": {
+      const toolId = typeof args?.toolId === "string" ? args.toolId : null;
+      const rows = toolId ? opencode.sessions.filter((s) => s.toolId === toolId) : opencode.sessions;
+      return rows as unknown as T;
+    }
     case "get_session_detail":
       return {
         sessionId: "ses_01HX",
@@ -628,8 +660,19 @@ export async function previewApi<T>(command: string, _args?: Record<string, unkn
         totals: opencode.overall,
         models: opencode.models,
       } as unknown as T;
-    case "get_opencode_overview":
-      return opencode as unknown as T;
+    case "get_opencode_overview": {
+      // Range semantics: providers, models, sessions and the series follow the
+      // selected range; overall remains all-time.
+      const cutoff = now.getTime() - rangeDays * 86_400_000;
+      const allTime = rangeDays >= 3650;
+      return {
+        ...opencode,
+        providers: allTime ? opencode.providers : opencode.providers.filter((p) => withinRange(p.lastUsedAt, rangeDays)),
+        models: allTime ? opencode.models : opencode.models.filter((m) => withinRange(m.lastUsedAt, rangeDays)),
+        sessions: allTime ? opencode.sessions : opencode.sessions.filter((s) => withinRange(s.lastActivityAt, rangeDays)),
+        series: allTime ? opencode.series : opencode.series.filter((p) => bucketTime(p.bucket) >= cutoff),
+      } as unknown as T;
+    }
     case "get_alert_configs":
       return [
         { id: "threshold-50", providerId: null, kind: "threshold", threshold: 50, enabled: true, cooldownMinutes: 30 },
@@ -659,9 +702,27 @@ export async function previewApi<T>(command: string, _args?: Record<string, unkn
         },
       ] as unknown as T;
     case "get_settings":
-      return settings as unknown as T;
-    case "save_settings":
-      return settings as unknown as T;
+      return { ...settings } as unknown as T;
+    case "save_settings": {
+      const incoming = args?.settings as AppSettings | undefined;
+      if (incoming) settings = { ...incoming };
+      return { ...settings } as unknown as T;
+    }
+    case "set_overlay_visible": {
+      settings = { ...settings, overlay: { ...settings.overlay, enabled: Boolean(args?.visible) } };
+      overlay.compact = settings.overlay.compact;
+      return undefined as unknown as T;
+    }
+    case "set_overlay_compact": {
+      settings = { ...settings, overlay: { ...settings.overlay, compact: Boolean(args?.compact) } };
+      overlay.compact = settings.overlay.compact;
+      return undefined as unknown as T;
+    }
+    case "set_autostart": {
+      previewAutostart = Boolean(args?.enabled);
+      settings = { ...settings, startWithWindows: previewAutostart };
+      return previewAutostart as unknown as T;
+    }
     case "get_monitor_status":
       return monitorStatus as unknown as T;
     case "get_diagnostics":
@@ -682,9 +743,26 @@ export async function previewApi<T>(command: string, _args?: Record<string, unkn
         cursorCount: 0,
       } as unknown as T;
     case "get_prices":
-      return [] as unknown as T;
+      return [...previewPrices] as unknown as T;
+    case "save_price": {
+      const incoming = args?.price as PriceRow | undefined;
+      if (incoming) {
+        if (incoming.id > 0) {
+          previewPrices = previewPrices.map((p) => (p.id === incoming.id ? incoming : p));
+        } else {
+          previewPrices = [...previewPrices, { ...incoming, id: nextPriceId++ }];
+        }
+      }
+      return undefined as unknown as T;
+    }
+    case "delete_price": {
+      const id = Number(args?.id);
+      // Only user entries can be removed; built-in prices are never deleted.
+      previewPrices = previewPrices.filter((p) => !(p.id === id && p.source === "user"));
+      return undefined as unknown as T;
+    }
     case "get_autostart":
-      return false as unknown as T;
+      return previewAutostart as unknown as T;
     case "collect_now":
     case "collect_provider_now":
       return {

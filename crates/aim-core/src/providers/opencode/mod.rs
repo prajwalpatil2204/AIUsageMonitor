@@ -322,7 +322,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             DISPLAY_NAME,
             TOOL_ID,
             sources,
-            "No OpenCode data found (looked for opencode.db in the OpenCode data directory). Run OpenCode once, or set a custom directory in Settings → Providers.",
+            "No OpenCode data found (looked for opencode.db in the OpenCode data directory). Run OpenCode once, or set a custom directory on the Providers page.",
             caps,
         );
     }

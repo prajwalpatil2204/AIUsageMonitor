@@ -207,3 +207,225 @@ export function truncateMiddle(text: string, max = 42): string {
   const half = Math.floor((max - 1) / 2);
   return `${text.slice(0, half)}…${text.slice(-half)}`;
 }
+
+/** Signed percent change for period comparisons: "+678%", "-12%", "0%". */
+export function formatSignedPercent(n: number | null | undefined, digits = 0): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  const sign = n > 0 ? "+" : "";
+  return `${sign}${n.toFixed(digits)}%`;
+}
+
+// ---------------------------------------------------------------------------
+// Time-series bucket labels
+// ---------------------------------------------------------------------------
+
+export type BucketType = "hour" | "day" | "week" | "month";
+
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function monthShort(month: number): string {
+  return MONTHS_SHORT[month - 1] ?? String(month);
+}
+
+/**
+ * Formats a local-time series bucket by its shape. The parts are read from the
+ * string directly and never passed through `new Date(...)`, so a local bucket
+ * is never shifted by the timezone.
+ *  - hour  "2026-12-27T13" -> "27 Dec, 1 PM"
+ *  - day   "2026-12-27"    -> "27 Dec"
+ *  - week  "2026-12-21"    -> "Week of 21 Dec" (Monday's date)
+ *  - month "2026-12"       -> "Dec 2026"
+ */
+export function formatBucketLabel(bucket: string, type?: BucketType): string {
+  const raw = (bucket ?? "").trim();
+  if (!raw) return "";
+  const kind: BucketType | null =
+    type ??
+    (raw.length >= 13 && raw[10] === "T"
+      ? "hour"
+      : /^\d{4}-\d{2}$/.test(raw)
+        ? "month"
+        : /^\d{4}-\d{2}-\d{2}$/.test(raw)
+          ? "day"
+          : null);
+  if (!kind) return raw;
+
+  if (kind === "month") {
+    const m = /^(\d{4})-(\d{2})/.exec(raw);
+    if (!m) return raw;
+    return `${monthShort(Number(m[2]))} ${m[1]}`;
+  }
+
+  if (kind === "hour") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2})/.exec(raw);
+    if (!m) return raw;
+    const day = Number(m[3]);
+    const mon = monthShort(Number(m[2]));
+    const hour24 = Number(m[4]);
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    const ampm = hour24 < 12 ? "AM" : "PM";
+    return `${day} ${mon}, ${hour12} ${ampm}`;
+  }
+
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (!m) return raw;
+  const dayLabel = `${Number(m[3])} ${monthShort(Number(m[2]))}`;
+  return kind === "week" ? `Week of ${dayLabel}` : dayLabel;
+}
+
+// ---------------------------------------------------------------------------
+// Cost display
+// ---------------------------------------------------------------------------
+
+export interface CostFields {
+  reportedCostUsd?: number | null;
+  estimatedCostUsd?: number | null;
+  requests?: number | null;
+  unpricedRequests?: number | null;
+}
+
+export interface CostDisplay {
+  /** Text to show wherever the cost is rendered. */
+  text: string;
+  /** Tooltip explaining where the number comes from. */
+  title: string;
+  /** Short extra line for stat tiles (unpriced requests, or estimates turned off). */
+  hint?: string;
+  /** True when the amount is an API-equivalent estimate rather than reported. */
+  estimated: boolean;
+  /** True when no price is known for any request. */
+  noPrice: boolean;
+  /** True when an estimate was suppressed because estimates are turned off. */
+  estimatesOff: boolean;
+}
+
+function unpricedRequestsText(n: number): string {
+  return n === 1
+    ? "1 request has no known price"
+    : `${formatNumber(n)} requests have no known price`;
+}
+
+/**
+ * Describes a cost the same way everywhere.
+ * `estimatedCostUsd` already contains any provider-reported cost stored by the
+ * backend, so the full amount for aggregates that mix reported and estimated
+ * records is `max(estimatedCostUsd, reportedCostUsd)` — never the sum.
+ *  - estimates on: the total is shown. When every dollar is provider-reported
+ *    the title says so; when estimated cost is higher (some records only have
+ *    an estimate) the title mentions both sources.
+ *  - estimates off: only provider-reported cost stays visible; otherwise "—".
+ *  - "no price" is shown only when reported and estimated are both 0 and every
+ *    request is unpriced, instead of a misleading $0.00.
+ *  - when some requests are unpriced the amount is kept with a title/hint.
+ */
+export function costDisplay(
+  fields: CostFields,
+  options: { showEstimates?: boolean; currency?: string } = {},
+): CostDisplay {
+  const showEstimates = options.showEstimates !== false;
+  const currency = options.currency ?? "USD";
+  const reported = fields.reportedCostUsd ?? 0;
+  const estimated = fields.estimatedCostUsd ?? 0;
+  const requests = fields.requests ?? 0;
+  const unpriced = Math.max(0, fields.unpricedRequests ?? 0);
+  const unpricedHint = unpriced > 0 ? unpricedRequestsText(unpriced) : undefined;
+  const reportedTitle = (base: string) => (unpricedHint ? `${base} · ${unpricedHint}` : base);
+
+  if (!showEstimates) {
+    if (reported > 0) {
+      return {
+        text: formatUsd(reported, currency),
+        title: reportedTitle("Reported by the provider"),
+        hint: unpricedHint,
+        estimated: false,
+        noPrice: false,
+        estimatesOff: false,
+      };
+    }
+    return {
+      text: "—",
+      title: "Cost estimates are turned off in Settings",
+      hint: "Cost estimates are turned off in Settings",
+      estimated: false,
+      noPrice: false,
+      estimatesOff: true,
+    };
+  }
+
+  if (reported > 0) {
+    const mixed = estimated - reported > 1e-9;
+    if (mixed) {
+      return {
+        text: formatUsd(Math.max(estimated, reported), currency),
+        title: reportedTitle("Reported by the provider plus API-equivalent estimates"),
+        hint: unpricedHint,
+        estimated: true,
+        noPrice: false,
+        estimatesOff: false,
+      };
+    }
+    return {
+      text: formatUsd(reported, currency),
+      title: reportedTitle("Reported by the provider"),
+      hint: unpricedHint,
+      estimated: false,
+      noPrice: false,
+      estimatesOff: false,
+    };
+  }
+
+  if (estimated <= 0 && requests > 0 && unpriced >= requests) {
+    return {
+      text: "no price",
+      title: "No price configured for this model",
+      estimated: true,
+      noPrice: true,
+      estimatesOff: false,
+    };
+  }
+
+  if (unpriced > 0) {
+    return {
+      text: formatUsd(estimated, currency),
+      title: `API-equivalent estimate for priced requests · ${unpricedHint}`,
+      hint: unpricedHint,
+      estimated: true,
+      noPrice: false,
+      estimatesOff: false,
+    };
+  }
+
+  return {
+    text: formatUsd(estimated, currency),
+    title: "API-equivalent estimate from list prices",
+    estimated: true,
+    noPrice: false,
+    estimatesOff: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Provider activity wording
+// ---------------------------------------------------------------------------
+
+/** States where nothing was ever read successfully, so "Last checked" is honest. */
+export function isUnconfiguredState(state: string): boolean {
+  return state === "not-detected" || state === "needs-configuration" || state === "disabled";
+}
+
+/**
+ * "Last successful read 4 min ago" for providers that deliver data; for
+ * not-detected / needs-configuration / disabled it says "Last checked …"
+ * instead of implying a successful read.
+ */
+export function providerActivityText(
+  provider: { state: string; lastSuccessAt: string | null; lastAttemptAt: string | null },
+  now: Date = new Date(),
+  readVerb = "Last successful read",
+): string {
+  if (isUnconfiguredState(provider.state)) {
+    const ts = provider.lastAttemptAt ?? provider.lastSuccessAt;
+    return ts ? `Last checked ${formatRelative(ts, now)}` : "Not checked yet";
+  }
+  return provider.lastSuccessAt ? `${readVerb} ${formatRelative(provider.lastSuccessAt, now)}` : "Not read yet";
+}

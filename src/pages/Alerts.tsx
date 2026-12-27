@@ -90,7 +90,12 @@ export function AlertsPage() {
                       >
                         Remove
                       </button>
-                      <Toggle checked={cfg.enabled} onChange={(v) => update({ ...cfg, enabled: v })} label="" />
+                      <Toggle
+                        checked={cfg.enabled}
+                        onChange={(v) => update({ ...cfg, enabled: v })}
+                        label=""
+                        ariaLabel={`${cfg.threshold}% threshold rule enabled`}
+                      />
                     </div>
                   </div>
                 ))}
@@ -148,8 +153,20 @@ export function AlertsPage() {
                 header: "Type",
                 render: (n) => <Badge tone={n.kind === "threshold" ? "warn" : n.kind === "collection-failure" ? "danger" : "info"}>{n.kind}</Badge>,
               },
-              { key: "title", header: "Notification", render: (n) => <span className="font-medium">{n.title}</span> },
-              { key: "body", header: "Detail", render: (n) => <span className="text-muted">{n.body}</span> },
+              {
+                key: "title",
+                header: "Notification",
+                render: (n) => (
+                  <span className="block max-w-[200px] truncate font-medium" title={n.title}>{n.title}</span>
+                ),
+              },
+              {
+                key: "body",
+                header: "Detail",
+                render: (n) => (
+                  <span className="block max-w-[240px] truncate text-muted" title={n.body}>{n.body}</span>
+                ),
+              },
               {
                 key: "delivered",
                 header: "Delivered",

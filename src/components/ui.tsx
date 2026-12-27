@@ -1,5 +1,44 @@
-import type { ReactNode } from "react";
-import { classNames, usageTone } from "../services/format";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { classNames, costDisplay, usageTone } from "../services/format";
+import { useShowCostEstimates } from "../hooks";
+
+/**
+ * Shared cost renderer. Applies the project's honesty rules: positive
+ * provider-reported cost is shown as reported, unknown prices show
+ * "no price" instead of $0.00, partially unpriced totals carry a title and
+ * hint, and estimates render as "—" when cost estimates are turned off.
+ * The amount uses estimatedCostUsd, which already includes any reported cost.
+ */
+export function Cost({
+  reportedCostUsd,
+  estimatedCostUsd,
+  requests,
+  unpricedRequests,
+  title,
+  className,
+}: {
+  reportedCostUsd?: number | null;
+  estimatedCostUsd?: number | null;
+  requests?: number | null;
+  unpricedRequests?: number | null;
+  title?: string;
+  className?: string;
+}) {
+  const showEstimates = useShowCostEstimates();
+  const display = costDisplay(
+    { reportedCostUsd, estimatedCostUsd, requests, unpricedRequests },
+    { showEstimates },
+  );
+  return (
+    <span
+      className={classNames(display.noPrice && "text-subtle", className)}
+      title={title ?? display.title}
+      data-cost={display.noPrice ? "no-price" : display.estimated ? "estimate" : "reported"}
+    >
+      {display.text}
+    </span>
+  );
+}
 
 export function Card({
   children,
@@ -106,7 +145,7 @@ export function Badge({
     info: "text-[color:var(--color-brand-500)] border-[color:color-mix(in_srgb,var(--color-brand-500)_35%,transparent)] bg-[color:color-mix(in_srgb,var(--color-brand-500)_10%,transparent)]",
   };
   return (
-    <span className={classNames("chip", tones[tone])} title={title}>
+    <span className={classNames("chip whitespace-nowrap", tones[tone])} title={title}>
       {children}
     </span>
   );
@@ -189,26 +228,28 @@ export function Toggle({
   checked,
   onChange,
   label,
+  ariaLabel,
   description,
   disabled,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
+  ariaLabel?: string;
   description?: string;
   disabled?: boolean;
 }) {
   return (
     <label className={classNames("flex items-start justify-between gap-4 py-2", disabled && "opacity-50")}>
       <span className="flex flex-col">
-        <span className="text-[13px] font-medium">{label}</span>
+        {label && <span className="text-[13px] font-medium">{label}</span>}
         {description && <span className="text-xs text-muted mt-0.5 max-w-xl">{description}</span>}
       </span>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
-        aria-label={label}
+        aria-label={ariaLabel ?? label}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className="relative shrink-0 rounded-full transition-colors"
@@ -276,6 +317,33 @@ export function NumberField({
   suffix?: string;
   description?: string;
 }) {
+  // The input keeps its own text while the user types so the field can be
+  // cleared; the numeric value is committed on blur or Enter, never on every
+  // keystroke. Callers (and the Rust settings types) expect integers unless a
+  // fractional step is configured, so decimals are rounded before clamping.
+  const [text, setText] = useState(() => String(value));
+  const editing = useRef(false);
+
+  useEffect(() => {
+    if (!editing.current) setText(String(value));
+  }, [value]);
+
+  const commit = () => {
+    editing.current = false;
+    const trimmed = text.trim();
+    const parsed = Number(trimmed);
+    if (trimmed === "" || !Number.isFinite(parsed)) {
+      setText(String(value));
+      return;
+    }
+    let next = parsed;
+    if (step === undefined || Number.isInteger(step)) next = Math.round(next);
+    if (min !== undefined) next = Math.max(min, next);
+    if (max !== undefined) next = Math.min(max, next);
+    setText(String(next));
+    if (next !== value) onChange(next);
+  };
+
   return (
     <label className="flex items-center justify-between gap-4 py-2">
       <span className="flex flex-col">
@@ -286,13 +354,23 @@ export function NumberField({
         <input
           type="number"
           className="input w-28 tabular"
-          value={value}
+          value={text}
           min={min}
           max={max}
           step={step}
           onChange={(e) => {
-            const n = Number(e.target.value);
-            if (!Number.isNaN(n)) onChange(n);
+            editing.current = true;
+            setText(e.target.value);
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              editing.current = false;
+              setText(String(value));
+            }
           }}
         />
         {suffix && <span className="text-xs text-muted">{suffix}</span>}
@@ -373,24 +451,41 @@ export function DataTable<T>({
   columns,
   emptyLabel = "No data yet",
   getKey,
+  onRowClick,
+  selectedKey,
 }: {
   rows: T[];
-  columns: Array<{ key: string; header: string; render: (row: T) => ReactNode; align?: "left" | "right"; width?: string }>;
+  columns: Array<{
+    key: string;
+    header: string;
+    render: (row: T) => ReactNode;
+    align?: "left" | "right";
+    width?: string;
+    className?: string;
+  }>;
   emptyLabel?: string;
   getKey: (row: T, index: number) => string;
+  /** Makes the whole row clickable (e.g. to select a session). */
+  onRowClick?: (row: T) => void;
+  /** Key (from getKey) of the selected row, highlighted in the table. */
+  selectedKey?: string | null;
 }) {
   if (!rows.length) {
     return <div className="text-xs text-muted py-6 text-center">{emptyLabel}</div>;
   }
   return (
-    <div className="overflow-x-auto -mx-1">
+    <div className="overflow-x-auto -mx-2">
       <table className="w-full text-[13px] border-separate" style={{ borderSpacing: 0 }}>
         <thead>
           <tr>
             {columns.map((c) => (
               <th
                 key={c.key}
-                className={classNames("label-xs text-left pb-2 font-semibold", c.align === "right" && "text-right")}
+                className={classNames(
+                  "label-xs text-left px-2 pb-2 font-semibold whitespace-nowrap",
+                  c.align === "right" && "text-right",
+                  c.className,
+                )}
                 style={c.width ? { width: c.width } : undefined}
               >
                 {c.header}
@@ -399,19 +494,37 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, i) => (
-            <tr key={getKey(row, i)} className="group">
-              {columns.map((c) => (
-                <td
-                  key={c.key}
-                  className={classNames("py-2 align-middle border-t", c.align === "right" && "text-right tabular")}
-                  style={{ borderColor: "var(--border)" }}
-                >
-                  {c.render(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
+          {rows.map((row, i) => {
+            const key = getKey(row, i);
+            const isSelected = selectedKey != null && selectedKey === key;
+            return (
+              <tr
+                key={key}
+                className={classNames("group", onRowClick && "cursor-pointer")}
+                aria-selected={selectedKey != null ? isSelected : undefined}
+                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                style={
+                  isSelected
+                    ? { background: "color-mix(in srgb, var(--color-brand-500) 11%, transparent)" }
+                    : undefined
+                }
+              >
+                {columns.map((c) => (
+                  <td
+                    key={c.key}
+                    className={classNames(
+                      "px-2 py-2 align-middle border-t",
+                      c.align === "right" && "text-right tabular whitespace-nowrap",
+                      c.className,
+                    )}
+                    style={{ borderColor: "var(--border)" }}
+                  >
+                    {c.render(row)}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { AppSettings } from "../types";
+import type { AppSettings, PriceRow } from "../types";
+import { APP_AUTHOR } from "../appInfo";
 import { api } from "../services/ipc";
 import { useAction, usePolling, useTheme } from "../hooks";
 import {
@@ -33,25 +34,68 @@ const SECTIONS: Array<{ key: SectionKey; label: string }> = [
 export function SettingsPage() {
   const [section, setSection] = useState<SectionKey>("general");
   const settingsQuery = usePolling(() => api.settings(), 60_000, []);
+  // Faster poll used only for the toggles that can change elsewhere (overlay
+  // window/tray/overlay buttons) so this page shows their live values.
+  const liveSettings = usePolling(() => api.settings(), 5_000, []);
   const providersQuery = usePolling(() => api.providers(), 60_000, []);
   const [draft, setDraft] = useState<AppSettings | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
-  const [autostart, setAutostartState] = useState(false);
+  const [autostart, setAutostartState] = useState<boolean | null>(null);
+  const [overlayLive, setOverlayLive] = useState<{ enabled: boolean; compact: boolean } | null>(null);
 
   useEffect(() => {
     if (settingsQuery.data && !draft) setDraft(settingsQuery.data);
   }, [settingsQuery.data, draft]);
 
   useEffect(() => {
-    api.autostartEnabled().then(setAutostartState).catch(() => setAutostartState(false));
+    const overlay = liveSettings.data?.overlay;
+    if (overlay) setOverlayLive({ enabled: overlay.enabled, compact: overlay.compact });
+  }, [liveSettings.data?.overlay.enabled, liveSettings.data?.overlay.compact]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      api
+        .autostartEnabled()
+        .then((v) => {
+          if (!cancelled) setAutostartState(v);
+        })
+        .catch(() => {
+          if (!cancelled) setAutostartState((prev) => prev ?? false);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   useTheme(draft?.theme ?? "system");
 
   const save = useAction(async () => {
     if (!draft) return;
-    const saved = await api.saveSettings(draft);
+    // Read the current backend state first: overlay visibility/compact mode and
+    // autostart may have changed while this page was open, and saving the old
+    // draft must not undo them.
+    const [current, currentAutostart] = await Promise.all([
+      api.settings(),
+      api.autostartEnabled().catch(() => draft.startWithWindows),
+    ]);
+    const merged: AppSettings = {
+      ...draft,
+      startWithWindows: currentAutostart,
+      overlay: {
+        ...draft.overlay,
+        enabled: current.overlay.enabled,
+        compact: current.overlay.compact,
+      },
+    };
+    const saved = await api.saveSettings(merged);
     setDraft(saved);
+    setAutostartState(currentAutostart);
+    setOverlayLive({ enabled: current.overlay.enabled, compact: current.overlay.compact });
     setSavedNote("Settings saved");
     window.setTimeout(() => setSavedNote(null), 2500);
   });
@@ -66,6 +110,9 @@ export function SettingsPage() {
   }
 
   const patch = (updater: (d: AppSettings) => AppSettings) => setDraft((d) => (d ? updater(d) : d));
+  const autostartChecked = autostart ?? draft.startWithWindows;
+  const overlayEnabled = overlayLive?.enabled ?? draft.overlay.enabled;
+  const overlayCompact = overlayLive?.compact ?? draft.overlay.compact;
 
   return (
     <div className="animate-in">
@@ -135,12 +182,6 @@ export function SettingsPage() {
               onChange={(v) => patch((d) => ({ ...d, staleAfterSecs: v * 60 }))}
             />
             <Toggle
-              label="Keep history when a provider is disconnected"
-              description="Turning this off still never deletes stored usage — history is only removed by the retention policy below."
-              checked={draft.keepHistoryOnDisconnect}
-              onChange={(v) => patch((d) => ({ ...d, keepHistoryOnDisconnect: v }))}
-            />
-            <Toggle
               label="Show API-equivalent cost estimates"
               description="Estimates are computed from list prices and always labelled as estimates."
               checked={draft.showCostEstimates}
@@ -153,11 +194,17 @@ export function SettingsPage() {
             <Toggle
               label="Start with Windows"
               description="Launches AI Usage Monitor when you sign in, minimised to the system tray."
-              checked={autostart}
+              checked={autostartChecked}
               onChange={async (v) => {
-                const actual = await api.setAutostart(v);
-                setAutostartState(actual);
-                patch((d) => ({ ...d, startWithWindows: actual }));
+                const previous = autostartChecked;
+                setAutostartState(v);
+                try {
+                  const actual = await api.setAutostart(v);
+                  setAutostartState(actual);
+                  patch((d) => ({ ...d, startWithWindows: actual }));
+                } catch {
+                  setAutostartState(previous);
+                }
               }}
             />
             <Toggle
@@ -203,19 +250,33 @@ export function SettingsPage() {
             <Toggle
               label="Show overlay"
               description="Displays the floating quota panel above the taskbar."
-              checked={draft.overlay.enabled}
-              onChange={(v) => {
+              checked={overlayEnabled}
+              onChange={async (v) => {
+                const previous = overlayLive;
                 patch((d) => ({ ...d, overlay: { ...d.overlay, enabled: v } }));
-                api.setOverlayVisible(v);
+                setOverlayLive({ enabled: v, compact: overlayCompact });
+                try {
+                  await api.setOverlayVisible(v);
+                  liveSettings.refresh();
+                } catch {
+                  setOverlayLive(previous);
+                }
               }}
             />
             <Toggle
               label="Compact mode"
               description="Tighter layout with smaller bars — useful on small screens."
-              checked={draft.overlay.compact}
-              onChange={(v) => {
+              checked={overlayCompact}
+              onChange={async (v) => {
+                const previous = overlayLive;
                 patch((d) => ({ ...d, overlay: { ...d.overlay, compact: v } }));
-                api.setOverlayCompact(v);
+                setOverlayLive({ enabled: overlayEnabled, compact: v });
+                try {
+                  await api.setOverlayCompact(v);
+                  liveSettings.refresh();
+                } catch {
+                  setOverlayLive(previous);
+                }
               }}
             />
             <Toggle
@@ -316,53 +377,6 @@ export function SettingsPage() {
               checked={draft.notifications.enabled}
               onChange={(v) => patch((d) => ({ ...d, notifications: { ...d.notifications, enabled: v } }))}
             />
-            <div className="py-2">
-              <div className="text-[13px] font-medium mb-2">Quota thresholds</div>
-              <div className="flex flex-wrap gap-2">
-                {[50, 75, 90, 95].map((t) => {
-                  const active = draft.notifications.thresholds.includes(t);
-                  return (
-                    <button
-                      key={t}
-                      className={classNames("btn", active && "btn-primary")}
-                      onClick={() =>
-                        patch((d) => ({
-                          ...d,
-                          notifications: {
-                            ...d.notifications,
-                            thresholds: active
-                              ? d.notifications.thresholds.filter((x) => x !== t)
-                              : [...d.notifications.thresholds, t].sort((a, b) => a - b),
-                          },
-                        }))
-                      }
-                    >
-                      {t}% consumed
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <Toggle
-              label="Notify on quota reset"
-              checked={draft.notifications.notifyOnReset}
-              onChange={(v) => patch((d) => ({ ...d, notifications: { ...d.notifications, notifyOnReset: v } }))}
-            />
-            <Toggle
-              label="Notify when a provider disconnects"
-              checked={draft.notifications.notifyOnDisconnect}
-              onChange={(v) => patch((d) => ({ ...d, notifications: { ...d.notifications, notifyOnDisconnect: v } }))}
-            />
-            <Toggle
-              label="Notify on collection failure"
-              checked={draft.notifications.notifyOnCollectionFailure}
-              onChange={(v) => patch((d) => ({ ...d, notifications: { ...d.notifications, notifyOnCollectionFailure: v } }))}
-            />
-            <Toggle
-              label="Notify on stale quota data"
-              checked={draft.notifications.notifyOnStaleData}
-              onChange={(v) => patch((d) => ({ ...d, notifications: { ...d.notifications, notifyOnStaleData: v } }))}
-            />
             <NumberField
               label="Cooldown between repeated alerts"
               value={draft.notifications.cooldownMinutes}
@@ -371,6 +385,10 @@ export function SettingsPage() {
               suffix="minutes"
               onChange={(v) => patch((d) => ({ ...d, notifications: { ...d.notifications, cooldownMinutes: v } }))}
             />
+            <p className="text-xs text-muted leading-relaxed pt-2 mt-2" style={{ borderTop: "1px solid var(--border)" }}>
+              Which alerts fire — quota thresholds, quota reset, provider disconnect, collection failure and stale
+              data — is controlled by the rules on the Alerts page.
+            </p>
           </Card>
           <Card>
             <SectionHeading title="How duplicates are prevented" />
@@ -558,6 +576,89 @@ function DatabaseSection({
 
 function PricingSection() {
   const prices = usePolling(() => api.prices(), 60_000, []);
+  const [pattern, setPattern] = useState("");
+  const [provider, setProvider] = useState("");
+  const [inputPrice, setInputPrice] = useState("0");
+  const [outputPrice, setOutputPrice] = useState("0");
+  const [cacheWrite, setCacheWrite] = useState("0");
+  const [cacheRead, setCacheRead] = useState("0");
+  const [pending, setPending] = useState(false);
+  const [banner, setBanner] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
+
+  /** Blank means 0; anything else must be a finite non-negative number. */
+  const parseRate = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return 0;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  const addPrice = async () => {
+    setBanner(null);
+    const modelPattern = pattern.trim();
+    if (!modelPattern) {
+      setBanner({ tone: "danger", text: "Enter a model pattern (for example claude-opus-4-5)." });
+      return;
+    }
+    const parsed = [inputPrice, outputPrice, cacheWrite, cacheRead].map(parseRate);
+    if (parsed.some((r) => r === null)) {
+      setBanner({ tone: "danger", text: "Prices per million tokens must be non-negative numbers." });
+      return;
+    }
+    const [inputPerMtok, outputPerMtok, cacheWritePerMtok, cacheReadPerMtok] = parsed as number[];
+    const price: PriceRow = {
+      id: 0,
+      providerId: provider.trim() || "*",
+      modelPattern,
+      effectiveFrom: new Date().toISOString(),
+      inputPerMtok,
+      outputPerMtok,
+      cacheWritePerMtok,
+      cacheReadPerMtok,
+      source: "user",
+      note: null,
+    };
+    setPending(true);
+    try {
+      await api.savePrice(price);
+      setBanner({ tone: "info", text: `Saved price for ${modelPattern}. Existing usage costs were recalculated.` });
+      setPattern("");
+      setProvider("");
+      setInputPrice("0");
+      setOutputPrice("0");
+      setCacheWrite("0");
+      setCacheRead("0");
+      prices.refresh();
+    } catch (e) {
+      setBanner({
+        tone: "danger",
+        text: `Could not save price: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const removePrice = async (row: PriceRow) => {
+    setBanner(null);
+    setPending(true);
+    try {
+      await api.deletePrice(row.id);
+      setBanner({
+        tone: "info",
+        text: `Removed price for ${row.modelPattern}. Existing usage costs were recalculated.`,
+      });
+      prices.refresh();
+    } catch (e) {
+      setBanner({
+        tone: "danger",
+        text: `Could not remove price: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setPending(false);
+    }
+  };
+
   return (
     <Card>
       <SectionHeading
@@ -569,23 +670,147 @@ function PricingSection() {
           </button>
         }
       />
+      {banner && (
+        <div className="mb-3">
+          <Banner tone={banner.tone}>{banner.text}</Banner>
+        </div>
+      )}
+
+      <form
+        className="mb-4 pb-4"
+        style={{ borderBottom: "1px solid var(--border)" }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void addPrice();
+        }}
+      >
+        <div className="label-xs mb-2">Add a price (USD per million tokens)</div>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium">Model pattern</span>
+            <input
+              className="input"
+              value={pattern}
+              placeholder="e.g. claude-opus-4-5"
+              aria-label="Model pattern"
+              onChange={(e) => setPattern(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium">Provider (optional)</span>
+            <input
+              className="input"
+              value={provider}
+              placeholder="any provider"
+              aria-label="Provider (optional)"
+              onChange={(e) => setProvider(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium">Input / million</span>
+            <input
+              className="input tabular"
+              type="number"
+              min={0}
+              step="any"
+              value={inputPrice}
+              aria-label="Input price per million tokens"
+              onChange={(e) => setInputPrice(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium">Output / million</span>
+            <input
+              className="input tabular"
+              type="number"
+              min={0}
+              step="any"
+              value={outputPrice}
+              aria-label="Output price per million tokens"
+              onChange={(e) => setOutputPrice(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium">Cache write / million</span>
+            <input
+              className="input tabular"
+              type="number"
+              min={0}
+              step="any"
+              value={cacheWrite}
+              aria-label="Cache write price per million tokens"
+              onChange={(e) => setCacheWrite(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium">Cache read / million</span>
+            <input
+              className="input tabular"
+              type="number"
+              min={0}
+              step="any"
+              value={cacheRead}
+              aria-label="Cache read price per million tokens"
+              onChange={(e) => setCacheRead(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="mt-3 flex justify-end">
+          <button type="submit" className="btn btn-primary" disabled={pending}>
+            {pending ? "Saving…" : "Add price"}
+          </button>
+        </div>
+      </form>
+
       {prices.data?.length ? (
         <DataTable
           rows={prices.data}
           getKey={(p) => String(p.id)}
           columns={[
-            { key: "pattern", header: "Model pattern", render: (p) => <span className="font-mono text-[12px]">{p.modelPattern}</span> },
-            { key: "provider", header: "Provider", render: (p) => (p.providerId === "*" ? "any" : p.providerId) },
+            {
+              key: "pattern",
+              header: "Model pattern",
+              render: (p) => (
+                <span className="block max-w-[170px] truncate font-mono text-[12px]" title={p.modelPattern}>
+                  {p.modelPattern}
+                </span>
+              ),
+            },
+            {
+              key: "provider",
+              header: "Provider",
+              render: (p) => (
+                <span className="block max-w-[90px] truncate" title={p.providerId === "*" ? "any" : p.providerId}>
+                  {p.providerId === "*" ? "any" : p.providerId}
+                </span>
+              ),
+            },
             { key: "in", header: "Input /M", align: "right", render: (p) => `$${p.inputPerMtok}` },
             { key: "out", header: "Output /M", align: "right", render: (p) => `$${p.outputPerMtok}` },
-            { key: "cw", header: "Cache write /M", align: "right", render: (p) => `$${p.cacheWritePerMtok}` },
-            { key: "cr", header: "Cache read /M", align: "right", render: (p) => `$${p.cacheReadPerMtok}` },
+            { key: "cw", header: "Cache W /M", align: "right", render: (p) => `$${p.cacheWritePerMtok}` },
+            { key: "cr", header: "Cache R /M", align: "right", render: (p) => `$${p.cacheReadPerMtok}` },
             {
               key: "source",
               header: "Source",
               render: (p) => <Badge tone={p.source === "user" ? "info" : "neutral"}>{p.source}</Badge>,
             },
             { key: "from", header: "Effective", align: "right", render: (p) => <span className="text-[11px] text-muted">{p.effectiveFrom.slice(0, 10)}</span> },
+            {
+              key: "actions",
+              header: "",
+              align: "right",
+              render: (p) =>
+                p.source === "user" ? (
+                  <button
+                    className="btn btn-ghost !px-2 !py-1 text-[11px]"
+                    onClick={() => void removePrice(p)}
+                    disabled={pending}
+                    aria-label={`Remove price for ${p.modelPattern}`}
+                  >
+                    Remove
+                  </button>
+                ) : null,
+            },
           ]}
         />
       ) : (
@@ -609,6 +834,7 @@ function DiagnosticsSection() {
       <Card>
         <SectionHeading title="Environment" />
         <KeyValueRow label="Version" value={diagnostics.data?.appVersion ?? "—"} />
+        <KeyValueRow label="Developed by" value={APP_AUTHOR} />
         <KeyValueRow label="Platform" value={diagnostics.data?.platform ?? "—"} />
         <KeyValueRow label="Schema version" value={diagnostics.data?.schemaVersion ?? "—"} />
         <KeyValueRow label="Secret store" value={diagnostics.data?.secretStore ?? "—"} />
@@ -663,14 +889,31 @@ function DiagnosticsSection() {
             rows={sync.data}
             getKey={(s) => String(s.id)}
             columns={[
-              { key: "provider", header: "Provider", render: (s) => s.providerId },
+              {
+                key: "provider",
+                header: "Provider",
+                render: (s) => (
+                  <span className="block max-w-[90px] truncate" title={s.providerId}>{s.providerId}</span>
+                ),
+              },
               { key: "trigger", header: "Trigger", render: (s) => <Badge>{s.trigger}</Badge> },
               { key: "started", header: "Started", render: (s) => <span className="text-[11px] text-muted">{formatLocalDateTime(s.startedAt)}</span> },
               { key: "ok", header: "Result", render: (s) => (s.ok ? <Badge tone="ok">ok</Badge> : <Badge tone="danger">failed</Badge>) },
               { key: "records", header: "Records", align: "right", render: (s) => s.recordsAdded },
               { key: "quotas", header: "Quotas", align: "right", render: (s) => s.quotasAdded },
               { key: "duration", header: "Duration", align: "right", render: (s) => (s.durationMs !== null ? `${s.durationMs} ms` : "—") },
-              { key: "error", header: "Error", render: (s) => <span className="text-[11px] text-[color:var(--color-danger-500)]">{s.error ?? ""}</span> },
+              {
+                key: "error",
+                header: "Error",
+                render: (s) => (
+                  <span
+                    className="block max-w-[160px] truncate text-[11px] text-[color:var(--color-danger-500)]"
+                    title={s.error ?? undefined}
+                  >
+                    {s.error ?? ""}
+                  </span>
+                ),
+              },
             ]}
           />
         ) : (

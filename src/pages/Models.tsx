@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { api } from "../services/ipc";
-import { usePolling } from "../hooks";
-import { Badge, Card, DataTable, EmptyState, PageHeader, SectionHeading, SelectField, StatTile } from "../components/ui";
+import { usePolling, useShowCostEstimates } from "../hooks";
+import { Badge, Card, Cost, DataTable, EmptyState, PageHeader, SectionHeading, StatTile } from "../components/ui";
 import { ModelUsageChart } from "../charts";
-import { formatLocalDateTime, formatNumber, formatTokens, formatUsd } from "../services/format";
+import { costDisplay, formatLocalDateTime, formatNumber, formatTokens } from "../services/format";
 import { Cpu, Search } from "lucide-react";
 import type { ModelDirectoryEntry } from "../types";
 
@@ -11,6 +11,7 @@ export function ModelsPage() {
   const [query, setQuery] = useState("");
   const [providerFilter, setProviderFilter] = useState("all");
   const [sort, setSort] = useState("tokens");
+  const showCostEstimates = useShowCostEstimates();
   const models = usePolling(() => api.models({}), 20_000, []);
 
   const all: ModelDirectoryEntry[] = models.data ?? [];
@@ -26,13 +27,26 @@ export function ModelsPage() {
     .sort((a, b) => {
       if (sort === "tokens") return b.totalTokens - a.totalTokens;
       if (sort === "requests") return b.requests - a.requests;
-      if (sort === "cost") return b.estimatedCostUsd + b.reportedCostUsd - (a.estimatedCostUsd + a.reportedCostUsd);
+      // estimatedCostUsd already includes any reported cost, so it is the
+      // single total cost per model (never reported + estimated).
+      if (sort === "cost") return b.estimatedCostUsd - a.estimatedCostUsd;
       return a.displayName.localeCompare(b.displayName);
     });
 
   const totalTokens = filtered.reduce((acc, m) => acc + m.totalTokens, 0);
   const totalRequests = filtered.reduce((acc, m) => acc + m.requests, 0);
-  const totalCost = filtered.reduce((acc, m) => acc + (m.reportedCostUsd || m.estimatedCostUsd), 0);
+  const totalReported = filtered.reduce((acc, m) => acc + m.reportedCostUsd, 0);
+  const totalEstimated = filtered.reduce((acc, m) => acc + m.estimatedCostUsd, 0);
+  const totalUnpriced = filtered.reduce((acc, m) => acc + m.unpricedRequests, 0);
+  const totalCost = costDisplay(
+    {
+      reportedCostUsd: totalReported,
+      estimatedCostUsd: totalEstimated,
+      requests: totalRequests,
+      unpricedRequests: totalUnpriced,
+    },
+    { showEstimates: showCostEstimates },
+  );
 
   return (
     <div className="animate-in">
@@ -45,7 +59,11 @@ export function ModelsPage() {
         <StatTile label="Models" value={formatNumber(filtered.length)} icon={<Cpu size={15} />} />
         <StatTile label="Tokens" value={formatTokens(totalTokens)} />
         <StatTile label="Requests" value={formatNumber(totalRequests)} />
-        <StatTile label="Cost (reported or estimated)" value={formatUsd(totalCost)} hint="API-equivalent estimate where the provider reports no cost" />
+        <StatTile
+          label="Cost (reported or estimated)"
+          value={totalCost.text}
+          hint={totalCost.hint ?? "API-equivalent estimate where the provider reports no cost"}
+        />
       </div>
 
       <Card className="mb-4">
@@ -89,9 +107,9 @@ export function ModelsPage() {
                 key: "model",
                 header: "Model",
                 render: (m) => (
-                  <div className="min-w-0">
-                    <div className="font-medium truncate">{m.displayName}</div>
-                    <div className="text-[11px] text-subtle font-mono truncate">{m.modelId}</div>
+                  <div className="max-w-[170px] min-w-0">
+                    <div className="font-medium truncate" title={m.displayName}>{m.displayName}</div>
+                    <div className="text-[11px] text-subtle font-mono truncate" title={m.modelId}>{m.modelId}</div>
                   </div>
                 ),
               },
@@ -99,23 +117,40 @@ export function ModelsPage() {
                 key: "provider",
                 header: "Provider",
                 render: (m) => (
-                  <div className="flex flex-col">
-                    <span>{m.providerDisplayName}</span>
-                    <span className="text-[11px] text-subtle">{m.providerId}</span>
+                  <div className="flex flex-col max-w-[110px]" title={`${m.providerDisplayName} (${m.providerId})`}>
+                    <span className="truncate">{m.providerDisplayName}</span>
+                    <span className="text-[11px] text-subtle truncate">{m.providerId}</span>
                   </div>
                 ),
               },
               {
                 key: "family",
                 header: "Family",
-                render: (m) => <Badge>{m.family}</Badge>,
+                render: (m) => (
+                  <span className="inline-flex max-w-[80px] overflow-hidden" title={m.family}>
+                    <Badge>{m.family}</Badge>
+                  </span>
+                ),
               },
               {
                 key: "tools",
                 header: "Used from",
                 render: (m) => (
-                  <div className="flex flex-wrap gap-1">
-                    {m.tools.length ? m.tools.map((t) => <Badge key={t} tone="info">{t}</Badge>) : <span className="text-subtle">—</span>}
+                  <div className="flex flex-nowrap items-center gap-1 max-w-[150px] overflow-hidden">
+                    {m.tools.length ? (
+                      <>
+                        {m.tools.slice(0, 2).map((t) => (
+                          <Badge key={t} tone="info" title={t}>
+                            {t}
+                          </Badge>
+                        ))}
+                        {m.tools.length > 2 && (
+                          <Badge title={m.tools.slice(2).join(", ")}>+{m.tools.length - 2}</Badge>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-subtle">—</span>
+                    )}
                   </div>
                 ),
               },
@@ -135,16 +170,14 @@ export function ModelsPage() {
                 key: "cost",
                 header: "Cost",
                 align: "right",
-                render: (m) =>
-                  m.reportedCostUsd > 0 ? (
-                    <span title="Reported by the provider">{formatUsd(m.reportedCostUsd)}</span>
-                  ) : m.hasPrice ? (
-                    <span title="API-equivalent estimate from list prices">{formatUsd(m.estimatedCostUsd)}</span>
-                  ) : (
-                    <span className="text-subtle" title="No price configured for this model">
-                      no price
-                    </span>
-                  ),
+                render: (m) => (
+                  <Cost
+                    reportedCostUsd={m.reportedCostUsd}
+                    estimatedCostUsd={m.estimatedCostUsd}
+                    requests={m.requests}
+                    unpricedRequests={m.unpricedRequests}
+                  />
+                ),
               },
               {
                 key: "last",
@@ -180,6 +213,7 @@ export function ModelsPage() {
               totalTokens: m.totalTokens,
               reportedCostUsd: m.reportedCostUsd,
               estimatedCostUsd: m.estimatedCostUsd,
+              unpricedRequests: m.unpricedRequests,
               lastUsedAt: m.lastSeenAt,
               tools: m.tools,
             }))}

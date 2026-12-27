@@ -2,6 +2,35 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.0.8] — 2026-12-27
+
+### Fixed
+
+- Filtering by OpenAI Codex, and its details page, no longer show zero usage.
+- Models such as GPT-5.5 and GPT-5.3 Codex have their own names and prices
+  instead of all being shown and costed as "GPT-5".
+- Prices added for current Claude and GPT models. Models without a known price
+  say "no price" instead of $0.00.
+- Charts use local time, include days without usage and have readable labels.
+- Alert rules, history retention and the cost estimate setting now take effect.
+- Opening a session shows its details next to the list instead of far below it,
+  and tables are no longer cut off.
+- The Claude provider no longer changes its name every few seconds.
+- A quota window that has reset is shown as waiting for a new reading, not as
+  100% remaining.
+- The overlay shows providers with real numbers first, and the Show/Hide overlay
+  button follows the real state.
+- Provider switches no longer jump back, and saving settings no longer undoes
+  overlay changes.
+- "Start with Windows" starts in the tray, as described.
+- File changes only refresh the tool that changed, and unchanged quota readings
+  are no longer stored again on every pass.
+
+### Added
+
+- Prices can be added and removed in Settings → Pricing; existing usage is
+  recalculated.
+
 ## [1.0.7] — 2026-12-27
 
 ### Fixed

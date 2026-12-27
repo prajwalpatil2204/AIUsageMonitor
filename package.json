@@ -1,7 +1,8 @@
 {
   "name": "ai-usage-monitor",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
+  "author": "Prajwal Patil",
   "description": "AI Usage Monitor — Windows desktop app for AI coding-tool usage and subscription quota",
   "type": "module",
   "scripts": {

@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { api } from "../services/ipc";
 import { useNow, usePolling } from "../hooks";
-import { Badge, Banner, Card, DataTable, EmptyState, PageHeader, SectionHeading, StatTile } from "../components/ui";
+import { Badge, Banner, Card, Cost, DataTable, EmptyState, PageHeader, SectionHeading, StatTile } from "../components/ui";
 import { ProviderQuotaBlockView } from "../components/QuotaCard";
 import { TokenTrendChart } from "../charts";
-import { formatLocalDateTime, formatNumber, formatTokens, formatUsd } from "../services/format";
+import { formatLocalDateTime, formatNumber, formatTokens } from "../services/format";
 import { Layers } from "lucide-react";
 
 /**
@@ -23,7 +23,7 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
     <div className="animate-in">
       <PageHeader
         title="OpenCode"
-        description="OpenCode is tracked as a tool: every request is attributed to the provider and model that actually served it. Nothing is merged into a single OpenCode bucket."
+        description="OpenCode is tracked as a tool: every request is attributed to the provider and model that actually served it. Nothing is merged into a single OpenCode bucket. Claude requests made through OpenCode are counted under Claude Code, so they are never double counted."
         actions={
           <select className="input" value={days} onChange={(e) => setDays(Number(e.target.value))}>
             <option value={7}>Last 7 days</option>
@@ -37,11 +37,15 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
         <StatTile label="Requests (all time)" value={formatNumber(data?.overall.requests ?? 0)} icon={<Layers size={15} />} />
         <StatTile label="Tokens (all time)" value={formatTokens(data?.overall.totalTokens ?? 0)} />
-        <StatTile label="Providers used" value={formatNumber(data?.providers.length ?? 0)} hint="Each provider tracked independently" />
+        <StatTile
+          label="Providers used"
+          value={formatNumber(data?.providers.length ?? 0)}
+          hint="In the selected range · each provider tracked independently"
+        />
         <StatTile
           label="Models used"
           value={formatNumber(data?.models.length ?? 0)}
-          hint="Each model tracked independently"
+          hint="In the selected range · each model tracked independently"
         />
       </div>
 
@@ -98,7 +102,7 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
                   <MiniStat label="Output tokens" value={formatTokens(data.overall.outputTokens)} />
                   <MiniStat label="Cache tokens" value={formatTokens(data.overall.cacheReadTokens + data.overall.cacheWriteTokens)} />
                 </div>
-                {data.series.length ? <TokenTrendChart data={data.series} height={200} /> : <EmptyState title="No usage in this range" />}
+                {data.series.length ? <TokenTrendChart data={data.series} height={200} bucket="day" /> : <EmptyState title="No usage in this range" />}
               </Card>
 
               <Card>
@@ -129,47 +133,58 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
                 title="OpenCode → provider usage"
                 subtitle="One row per provider that actually served an OpenCode request. Usage is never attributed to OpenCode itself."
               />
-              <DataTable
-                rows={data.providers}
-                getKey={(p) => p.providerId}
-                columns={[
-                  {
-                    key: "provider",
-                    header: "Provider",
-                    render: (p) => (
-                      <button className="text-left" onClick={() => onOpenProvider(p.providerId)}>
-                        <div className="font-medium">{p.displayName}</div>
-                        <div className="text-[11px] text-subtle font-mono">{p.providerId}</div>
-                      </button>
-                    ),
-                  },
-                  { key: "models", header: "Models", align: "right", render: (p) => formatNumber(p.modelCount) },
-                  { key: "requests", header: "Requests", align: "right", render: (p) => formatNumber(p.requests) },
-                  { key: "tokens", header: "Tokens", align: "right", render: (p) => formatTokens(p.totalTokens) },
-                  {
-                    key: "split",
-                    header: "In / Out / Cache",
-                    align: "right",
-                    render: (p) => (
-                      <span className="text-[11px] text-muted tabular">
-                        {formatTokens(p.inputTokens)} / {formatTokens(p.outputTokens)} /{" "}
-                        {formatTokens(p.cacheReadTokens + p.cacheWriteTokens)}
-                      </span>
-                    ),
-                  },
-                  {
-                    key: "cost",
-                    header: "Cost",
-                    align: "right",
-                    render: (p) => (
-                      <span title={p.reportedCostUsd > 0 ? "Reported by OpenCode" : "API-equivalent estimate"}>
-                        {formatUsd(p.reportedCostUsd || p.estimatedCostUsd)}
-                      </span>
-                    ),
-                  },
-                  { key: "last", header: "Last used", align: "right", render: (p) => <span className="text-[11px] text-muted">{formatLocalDateTime(p.lastUsedAt)}</span> },
-                ]}
-              />
+              {data.providers.length ? (
+                <DataTable
+                  rows={data.providers}
+                  getKey={(p) => p.providerId}
+                  columns={[
+                    {
+                      key: "provider",
+                      header: "Provider",
+                      render: (p) => (
+                        <button className="text-left block max-w-[170px]" onClick={() => onOpenProvider(p.providerId)}>
+                          <div className="font-medium truncate" title={p.displayName}>{p.displayName}</div>
+                          <div className="text-[11px] text-subtle font-mono truncate" title={p.providerId}>{p.providerId}</div>
+                        </button>
+                      ),
+                    },
+                    { key: "models", header: "Models", align: "right", render: (p) => formatNumber(p.modelCount) },
+                    { key: "requests", header: "Requests", align: "right", render: (p) => formatNumber(p.requests) },
+                    { key: "tokens", header: "Tokens", align: "right", render: (p) => formatTokens(p.totalTokens) },
+                    {
+                      key: "split",
+                      header: "In / Out / Cache",
+                      align: "right",
+                      render: (p) => (
+                        <span className="text-[11px] text-muted tabular">
+                          {formatTokens(p.inputTokens)} / {formatTokens(p.outputTokens)} /{" "}
+                          {formatTokens(p.cacheReadTokens + p.cacheWriteTokens)}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: "cost",
+                      header: "Cost",
+                      align: "right",
+                      render: (p) => (
+                        <Cost
+                          reportedCostUsd={p.reportedCostUsd}
+                          estimatedCostUsd={p.estimatedCostUsd}
+                          requests={p.requests}
+                          unpricedRequests={p.unpricedRequests}
+                        />
+                      ),
+                    },
+                    { key: "last", header: "Last used", align: "right", render: (p) => <span className="text-[11px] text-muted">{formatLocalDateTime(p.lastUsedAt)}</span> },
+                  ]}
+                />
+              ) : (
+                <EmptyState
+                  title="No provider usage in this range"
+                  description="No OpenCode requests were recorded for the selected range. Choose a longer range to see older usage."
+                  icon={<Layers size={22} />}
+                />
+              )}
             </Card>
           )}
 
@@ -180,37 +195,60 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
                   title="OpenCode → model usage"
                   subtitle="Every model used through OpenCode, kept separate — including several models from the same provider."
                 />
-                <DataTable
-                  rows={data.models}
-                  getKey={(m) => `${m.providerId}|${m.modelId}`}
-                  columns={[
-                    {
-                      key: "model",
-                      header: "Model",
-                      render: (m) => (
-                        <div>
-                          <div className="font-medium">{m.displayName}</div>
-                          <div className="text-[11px] text-subtle font-mono">{m.modelId}</div>
-                        </div>
-                      ),
-                    },
-                    { key: "provider", header: "Provider", render: (m) => <Badge tone="info">{m.providerId}</Badge> },
-                    { key: "requests", header: "Requests", align: "right", render: (m) => formatNumber(m.requests) },
-                    { key: "tokens", header: "Tokens", align: "right", render: (m) => formatTokens(m.totalTokens) },
-                    {
-                      key: "cost",
-                      header: "Cost",
-                      align: "right",
-                      render: (m) => formatUsd(m.reportedCostUsd || m.estimatedCostUsd),
-                    },
-                    {
-                      key: "last",
-                      header: "Last used",
-                      align: "right",
-                      render: (m) => <span className="text-[11px] text-muted">{formatLocalDateTime(m.lastUsedAt)}</span>,
-                    },
-                  ]}
-                />
+                {data.models.length ? (
+                  <DataTable
+                    rows={data.models}
+                    getKey={(m) => `${m.providerId}|${m.modelId}`}
+                    columns={[
+                      {
+                        key: "model",
+                        header: "Model",
+                        render: (m) => (
+                          <div className="max-w-[190px]">
+                            <div className="font-medium truncate" title={m.displayName}>{m.displayName}</div>
+                            <div className="text-[11px] text-subtle font-mono truncate" title={m.modelId}>{m.modelId}</div>
+                          </div>
+                        ),
+                      },
+                      {
+                        key: "provider",
+                        header: "Provider",
+                        render: (m) => (
+                          <span className="inline-flex max-w-[130px] overflow-hidden" title={m.providerId}>
+                            <Badge tone="info">{m.providerId}</Badge>
+                          </span>
+                        ),
+                      },
+                      { key: "requests", header: "Requests", align: "right", render: (m) => formatNumber(m.requests) },
+                      { key: "tokens", header: "Tokens", align: "right", render: (m) => formatTokens(m.totalTokens) },
+                      {
+                        key: "cost",
+                        header: "Cost",
+                        align: "right",
+                        render: (m) => (
+                          <Cost
+                            reportedCostUsd={m.reportedCostUsd}
+                            estimatedCostUsd={m.estimatedCostUsd}
+                            requests={m.requests}
+                            unpricedRequests={m.unpricedRequests}
+                          />
+                        ),
+                      },
+                      {
+                        key: "last",
+                        header: "Last used",
+                        align: "right",
+                        render: (m) => <span className="text-[11px] text-muted">{formatLocalDateTime(m.lastUsedAt)}</span>,
+                      },
+                    ]}
+                  />
+                ) : (
+                  <EmptyState
+                    title="No model usage in this range"
+                    description="No OpenCode requests were recorded for the selected range. Choose a longer range to see older usage."
+                    icon={<Layers size={22} />}
+                  />
+                )}
               </Card>
 
               <Card>
@@ -250,42 +288,61 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
 
               <Card>
                 <SectionHeading title="Sessions" subtitle="Every recorded OpenCode session with the models it used." />
-                <DataTable
-                  rows={data.sessions}
-                  getKey={(s) => s.sessionId}
-                  columns={[
-                    {
-                      key: "session",
-                      header: "Session",
-                      render: (s) => (
-                        <div>
-                          <div className="font-medium truncate">{s.title ?? s.project ?? s.sessionId}</div>
-                          <div className="text-[11px] text-subtle font-mono truncate">{s.sessionId}</div>
-                        </div>
-                      ),
-                    },
-                    { key: "project", header: "Project", render: (s) => s.project ?? "—" },
-                    {
-                      key: "models",
-                      header: "Models",
-                      render: (s) => (
-                        <div className="flex flex-wrap gap-1">
-                          {s.models.map((m) => (
-                            <Badge key={m}>{m}</Badge>
-                          ))}
-                        </div>
-                      ),
-                    },
-                    { key: "requests", header: "Requests", align: "right", render: (s) => formatNumber(s.requests) },
-                    { key: "tokens", header: "Tokens", align: "right", render: (s) => formatTokens(s.totalTokens) },
-                    {
-                      key: "last",
-                      header: "Last activity",
-                      align: "right",
-                      render: (s) => <span className="text-[11px] text-muted">{formatLocalDateTime(s.lastActivityAt)}</span>,
-                    },
-                  ]}
-                />
+                {data.sessions.length ? (
+                  <DataTable
+                    rows={data.sessions}
+                    getKey={(s) => s.sessionId}
+                    columns={[
+                      {
+                        key: "session",
+                        header: "Session",
+                        render: (s) => {
+                          const label = s.title ?? s.project ?? s.sessionId;
+                          return (
+                            <div className="max-w-[170px]">
+                              <div className="font-medium truncate" title={label}>{label}</div>
+                              <div className="text-[11px] text-subtle font-mono truncate" title={s.sessionId}>{s.sessionId}</div>
+                            </div>
+                          );
+                        },
+                      },
+                      {
+                        key: "project",
+                        header: "Project",
+                        render: (s) => (
+                          <span className="block max-w-[95px] truncate" title={s.project ?? undefined}>
+                            {s.project ?? "—"}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "models",
+                        header: "Models",
+                        render: (s) => (
+                          <div className="flex flex-nowrap items-center gap-1 max-w-[140px] overflow-hidden" title={s.models.join(", ")}>
+                            {s.models.slice(0, 2).map((m) => (
+                              <Badge key={m} title={m}>{m}</Badge>
+                            ))}
+                            {s.models.length > 2 && <Badge title={s.models.slice(2).join(", ")}>+{s.models.length - 2}</Badge>}
+                          </div>
+                        ),
+                      },
+                      { key: "requests", header: "Requests", align: "right", render: (s) => formatNumber(s.requests) },
+                      { key: "tokens", header: "Tokens", align: "right", render: (s) => formatTokens(s.totalTokens) },
+                      {
+                        key: "last",
+                        header: "Last activity",
+                        align: "right",
+                        render: (s) => <span className="text-[11px] text-muted">{formatLocalDateTime(s.lastActivityAt)}</span>,
+                      },
+                    ]}
+                  />
+                ) : (
+                  <EmptyState
+                    title="No OpenCode sessions in this range"
+                    description="No OpenCode sessions were recorded for the selected range. Choose a longer range to see older sessions."
+                  />
+                )}
               </Card>
             </div>
           )}

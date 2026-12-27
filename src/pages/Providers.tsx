@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ProviderInfo } from "../types";
 import { api } from "../services/ipc";
 import { useAction, useNow, usePolling } from "../hooks";
-import { Badge, Banner, Card, EmptyState, KeyValueRow, PageHeader, SectionHeading, Toggle } from "../components/ui";
+import { Badge, Banner, Card, Cost, EmptyState, KeyValueRow, PageHeader, SectionHeading, Toggle } from "../components/ui";
 import { ProviderQuotaBlockView } from "../components/QuotaCard";
 import { QuotaHistoryChart, TokenTrendChart } from "../charts";
 import {
@@ -10,8 +10,9 @@ import {
   formatLocalDateTime,
   formatRelative,
   formatTokens,
-  formatUsd,
   integrationStateLabel,
+  isUnconfiguredState,
+  providerActivityText,
   sourceLabel,
 } from "../services/format";
 import { ArrowLeft, CheckCircle2, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
@@ -41,7 +42,12 @@ export function ProvidersPage({
       />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {list.map((p) => (
-          <ProviderCard key={p.providerId} provider={p} onOpen={() => onSelect(p.providerId)} />
+          <ProviderCard
+            key={p.providerId}
+            provider={p}
+            onOpen={() => onSelect(p.providerId)}
+            onChanged={() => providers.refresh()}
+          />
         ))}
         {!list.length && (
           <Card>
@@ -53,7 +59,15 @@ export function ProvidersPage({
   );
 }
 
-function ProviderCard({ provider, onOpen }: { provider: ProviderInfo; onOpen: () => void }) {
+function ProviderCard({
+  provider,
+  onOpen,
+  onChanged,
+}: {
+  provider: ProviderInfo;
+  onOpen: () => void;
+  onChanged: () => void;
+}) {
   const { run, pending } = useAction((enabled: boolean) => api.setProviderEnabled(provider.providerId, enabled));
   const tone =
     provider.state === "active"
@@ -77,8 +91,12 @@ function ProviderCard({ provider, onOpen }: { provider: ProviderInfo; onOpen: ()
         </div>
         <Toggle
           checked={provider.enabled}
-          onChange={(v) => run(v)}
+          onChange={async (v) => {
+            await run(v);
+            onChanged();
+          }}
           label=""
+          ariaLabel={`${provider.enabled ? "Disable" : "Enable"} ${provider.displayName}`}
           disabled={pending}
         />
       </div>
@@ -101,7 +119,7 @@ function ProviderCard({ provider, onOpen }: { provider: ProviderInfo; onOpen: ()
 
       <div className="flex items-center justify-between mt-3">
         <span className="text-[11px] text-subtle">
-          {provider.lastSuccessAt ? `Last successful read ${formatRelative(provider.lastSuccessAt)}` : "Not read yet"}
+          {providerActivityText(provider)}
         </span>
         <button className="btn" onClick={onOpen}>
           Details
@@ -239,7 +257,13 @@ function ProviderDetailView({ providerId, onBack }: { providerId: string; onBack
                     <div className="text-[12px] font-medium">{c.label}</div>
                     <div className="text-lg font-semibold tabular mt-1">{formatTokens(c.totalTokens)}</div>
                     <div className="text-[11px] text-subtle tabular">
-                      {c.requests} requests · {formatUsd(c.estimatedCostUsd)}
+                      {c.requests} requests ·{" "}
+                      <Cost
+                        reportedCostUsd={c.reportedCostUsd}
+                        estimatedCostUsd={c.estimatedCostUsd}
+                        requests={c.requests}
+                        unpricedRequests={c.unpricedRequests}
+                      />
                     </div>
                     <div className="text-[10px] text-subtle mt-1.5 leading-relaxed">{c.note}</div>
                   </div>
@@ -255,8 +279,16 @@ function ProviderDetailView({ providerId, onBack }: { providerId: string; onBack
           <KeyValueRow label="Detected on this machine" value={info.detected ? "Yes" : "No"} />
           <KeyValueRow label="Plan" value={info.plan ?? "—"} />
           <KeyValueRow label="Account" value={info.accountLabel ?? "—"} />
-          <KeyValueRow label="Last successful read" value={formatRelative(info.lastSuccessAt, now)} />
-          <KeyValueRow label="Last attempt" value={formatRelative(info.lastAttemptAt, now)} />
+          <KeyValueRow
+            label={isUnconfiguredState(info.state) ? "Last checked" : "Last successful read"}
+            value={formatRelative(
+              isUnconfiguredState(info.state) ? (info.lastAttemptAt ?? info.lastSuccessAt) : info.lastSuccessAt,
+              now,
+            )}
+          />
+          {!isUnconfiguredState(info.state) && (
+            <KeyValueRow label="Last attempt" value={formatRelative(info.lastAttemptAt, now)} />
+          )}
           <div className="mt-3">
             <div className="label-xs mb-1.5">Sources inspected (read-only)</div>
             <ul className="flex flex-col gap-1">
@@ -303,7 +335,13 @@ function ProviderDetailView({ providerId, onBack }: { providerId: string; onBack
                 <div className="text-right shrink-0 tabular">
                   <div className="text-[13px] font-medium">{formatTokens(m.totalTokens)}</div>
                   <div className="text-[11px] text-subtle">
-                    {m.requests} req · {formatUsd(m.reportedCostUsd || m.estimatedCostUsd)}
+                    {m.requests} req ·{" "}
+                    <Cost
+                      reportedCostUsd={m.reportedCostUsd}
+                      estimatedCostUsd={m.estimatedCostUsd}
+                      requests={m.requests}
+                      unpricedRequests={m.unpricedRequests}
+                    />
                   </div>
                 </div>
               </div>

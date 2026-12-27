@@ -49,7 +49,7 @@ logs, exports or the database (only a `secret_ref` lookup key is stored).
 
 | Provider | Data source | Quota |
 | --- | --- | --- |
-| Claude Code | `~/.claude/projects/**/*.jsonl` transcripts + statusline bridge | Via bridge file (set up from Settings → Providers) |
+| Claude Code | `~/.claude/projects/**/*.jsonl` transcripts + statusline bridge | Via bridge file (set up from Providers → Claude Code → Details) |
 | Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` (`token_count` events) | Provider-reported (primary/secondary windows) |
 | OpenCode | `opencode.db` (schema v2/v1) with legacy `storage/` fallback | Not reported — usage only |
 | OpenRouter | REST (`/api/v1/keys`, `/api/v1/credits`) with your key | Provider-reported (limits/credits) |
@@ -87,6 +87,10 @@ src/                  # React + TypeScript frontend (Vite, Tailwind v4, recharts
 docs/                 # architecture, provider notes, building, privacy
 ```
 
+## Author
+
+Created by Prajwal Patil.
+
 ## License
 
-MIT.
+MIT. © 2026 Prajwal Patil.

@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+
+/**
+ * Whether API-equivalent cost estimates are shown. Provided by App.tsx from
+ * the "Show API-equivalent cost estimates" setting (defaults to on).
+ * Provider-reported costs are not estimates and stay visible when this is off.
+ */
+export const ShowCostEstimatesContext = createContext(true);
+
+export function useShowCostEstimates(): boolean {
+  return useContext(ShowCostEstimatesContext);
+}
 
 /**
  * Polls an async producer on an interval, keeping the UI responsive.
@@ -16,20 +27,36 @@ export function usePolling<T>(
   const producerRef = useRef(producer);
   producerRef.current = producer;
   const mounted = useRef(true);
+  // Every request gets a monotonic sequence number. A request belongs to the
+  // deps generation that was current when it started; the effect cleanup bumps
+  // the generation so responses for an older range/filter (and anything after
+  // unmount) are ignored. Within one generation, a settled response is applied
+  // when it is newer than the last applied one — requests that overlap because
+  // they take longer than the polling interval still update the data, while a
+  // slow older response can never overwrite a newer one. Existing data is kept
+  // while a refresh is in flight — loading/data are never blanked here.
+  const seq = useRef(0);
+  const generation = useRef(0);
+  const lastApplied = useRef(0);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const run = useCallback(async () => {
+    const requestId = ++seq.current;
+    const requestGeneration = generation.current;
+    const isCurrent = () => mounted.current && requestGeneration === generation.current;
     try {
       const result = await producerRef.current();
-      if (!mounted.current) return;
+      if (!isCurrent() || requestId <= lastApplied.current) return;
+      lastApplied.current = requestId;
       setData(result);
       setError(null);
       setLastUpdated(new Date());
+      setLoading(false);
     } catch (e) {
-      if (!mounted.current) return;
+      if (!isCurrent() || requestId <= lastApplied.current) return;
+      lastApplied.current = requestId;
       setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (mounted.current) setLoading(false);
+      setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
@@ -51,6 +78,10 @@ export function usePolling<T>(
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       mounted.current = false;
+      // Start a new generation: every request already started belongs to the
+      // previous generation and may no longer apply, even after unmount.
+      generation.current++;
+      lastApplied.current = seq.current;
       if (timer) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };

@@ -7,9 +7,10 @@ use crate::db::Database;
 use crate::error::Result;
 use crate::types::*;
 use crate::util_time::{now_utc, parse_ts};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,8 @@ pub struct UsageTotals {
     pub estimated_cost_usd: f64,
     pub first_ts: Option<String>,
     pub last_ts: Option<String>,
+    /// Records with no estimated cost and no positive reported cost.
+    pub unpriced_requests: i64,
 }
 
 impl Default for UsageTotals {
@@ -41,6 +44,7 @@ impl Default for UsageTotals {
             estimated_cost_usd: 0.0,
             first_ts: None,
             last_ts: None,
+            unpriced_requests: 0,
         }
     }
 }
@@ -63,6 +67,7 @@ pub struct ModelUsageRow {
     pub last_used_at: Option<String>,
     /// Distinct tools this model was used from (e.g. `["opencode","claude-code"]`).
     pub tools: Vec<String>,
+    pub unpriced_requests: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +85,7 @@ pub struct ProviderUsageRow {
     pub reported_cost_usd: f64,
     pub model_count: i64,
     pub last_used_at: Option<String>,
+    pub unpriced_requests: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,7 +174,8 @@ pub fn usage_totals(db: &Database, filter: &UsageFilter) -> Result<UsageTotals> 
     let sql = format!(
         "SELECT COUNT(*), IFNULL(SUM(input_tokens),0), IFNULL(SUM(output_tokens),0),
                 IFNULL(SUM(cache_read_tokens),0), IFNULL(SUM(cache_write_tokens),0), IFNULL(SUM(reasoning_tokens),0),
-                IFNULL(SUM(reported_cost_usd),0), IFNULL(SUM(estimated_cost_usd),0), MIN(ts), MAX(ts)
+                IFNULL(SUM(reported_cost_usd),0), IFNULL(SUM(estimated_cost_usd),0), MIN(ts), MAX(ts),
+                IFNULL(SUM(CASE WHEN estimated_cost_usd IS NULL AND COALESCE(reported_cost_usd, 0) <= 0 THEN 1 ELSE 0 END), 0)
          FROM usage_records {clause}"
     );
     let mut stmt = db.connection().prepare(&sql)?;
@@ -189,6 +196,7 @@ pub fn usage_totals(db: &Database, filter: &UsageFilter) -> Result<UsageTotals> 
             estimated_cost_usd: r.get(7)?,
             first_ts: r.get(8)?,
             last_ts: r.get(9)?,
+            unpriced_requests: r.get(10)?,
         })
     })?;
     Ok(row)
@@ -200,7 +208,8 @@ pub fn usage_by_model(db: &Database, filter: &UsageFilter) -> Result<Vec<ModelUs
     let sql = format!(
         "SELECT provider_id, model_id, COUNT(*), IFNULL(SUM(input_tokens),0), IFNULL(SUM(output_tokens),0),
                 IFNULL(SUM(cache_read_tokens),0), IFNULL(SUM(cache_write_tokens),0), IFNULL(SUM(reasoning_tokens),0),
-                IFNULL(SUM(reported_cost_usd),0), IFNULL(SUM(estimated_cost_usd),0), MAX(ts)
+                IFNULL(SUM(reported_cost_usd),0), IFNULL(SUM(estimated_cost_usd),0), MAX(ts),
+                IFNULL(SUM(CASE WHEN estimated_cost_usd IS NULL AND COALESCE(reported_cost_usd, 0) <= 0 THEN 1 ELSE 0 END), 0)
          FROM usage_records {clause}
          GROUP BY provider_id, model_id
          ORDER BY (IFNULL(SUM(input_tokens),0) + IFNULL(SUM(output_tokens),0) + IFNULL(SUM(cache_read_tokens),0) + IFNULL(SUM(cache_write_tokens),0)) DESC"
@@ -214,7 +223,7 @@ pub fn usage_by_model(db: &Database, filter: &UsageFilter) -> Result<Vec<ModelUs
         let cr: i64 = r.get(5)?;
         let cw: i64 = r.get(6)?;
         Ok(ModelUsageRow {
-            display_name: crate::models::display_name_for(&provider_id, &model_id),
+            display_name: crate::models::friendly_display_name(&provider_id, &model_id),
             provider_id,
             model_id,
             requests: r.get(2)?,
@@ -228,6 +237,7 @@ pub fn usage_by_model(db: &Database, filter: &UsageFilter) -> Result<Vec<ModelUs
             estimated_cost_usd: r.get(9)?,
             last_used_at: r.get(10)?,
             tools: Vec::new(),
+            unpriced_requests: r.get(11)?,
         })
     })?;
     let mut out = Vec::new();
@@ -254,33 +264,38 @@ fn tools_for_model(db: &Database, provider_id: &str, model_id: &str) -> Result<V
 pub fn usage_by_provider(db: &Database, filter: &UsageFilter) -> Result<Vec<ProviderUsageRow>> {
     let (clause, args) = filter.where_clause_aliased("u");
     let sql = format!(
-        "SELECT u.provider_id, IFNULL(p.display_name, u.provider_id), COUNT(*),
+        "SELECT u.provider_id, COUNT(*),
                 IFNULL(SUM(u.input_tokens),0), IFNULL(SUM(u.output_tokens),0), IFNULL(SUM(u.cache_read_tokens),0),
                 IFNULL(SUM(u.cache_write_tokens),0), IFNULL(SUM(u.estimated_cost_usd),0), IFNULL(SUM(u.reported_cost_usd),0),
-                COUNT(DISTINCT u.model_id), MAX(u.ts)
-         FROM usage_records u LEFT JOIN providers p ON p.id = u.provider_id
+                COUNT(DISTINCT u.model_id), MAX(u.ts),
+                IFNULL(SUM(CASE WHEN u.estimated_cost_usd IS NULL AND COALESCE(u.reported_cost_usd, 0) <= 0 THEN 1 ELSE 0 END), 0)
+         FROM usage_records u
          {clause}
-         GROUP BY u.provider_id ORDER BY 4 + 5 + 6 + 7 DESC"
+         GROUP BY u.provider_id
+         ORDER BY (IFNULL(SUM(u.input_tokens),0) + IFNULL(SUM(u.output_tokens),0) + IFNULL(SUM(u.cache_read_tokens),0) + IFNULL(SUM(u.cache_write_tokens),0)) DESC,
+                  u.provider_id"
     );
     let mut stmt = db.connection().prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-        let input: i64 = r.get(3)?;
-        let output: i64 = r.get(4)?;
-        let cr: i64 = r.get(5)?;
-        let cw: i64 = r.get(6)?;
+        let provider_id: String = r.get(0)?;
+        let input: i64 = r.get(2)?;
+        let output: i64 = r.get(3)?;
+        let cr: i64 = r.get(4)?;
+        let cw: i64 = r.get(5)?;
         Ok(ProviderUsageRow {
-            provider_id: r.get(0)?,
-            display_name: r.get(1)?,
-            requests: r.get(2)?,
+            display_name: crate::models::provider_display_name(&provider_id),
+            provider_id,
+            requests: r.get(1)?,
             input_tokens: input,
             output_tokens: output,
             cache_read_tokens: cr,
             cache_write_tokens: cw,
             total_tokens: input + output + cr + cw,
-            estimated_cost_usd: r.get(7)?,
-            reported_cost_usd: r.get(8)?,
-            model_count: r.get(9)?,
-            last_used_at: r.get(10)?,
+            estimated_cost_usd: r.get(6)?,
+            reported_cost_usd: r.get(7)?,
+            model_count: r.get(8)?,
+            last_used_at: r.get(9)?,
+            unpriced_requests: r.get(10)?,
         })
     })?;
     let mut out = Vec::new();
@@ -290,14 +305,151 @@ pub fn usage_by_provider(db: &Database, filter: &UsageFilter) -> Result<Vec<Prov
     Ok(out)
 }
 
-/// Bucketed time series. `bucket` is one of `hour`, `day`, `week`, `month`.
-pub fn usage_series(db: &Database, filter: &UsageFilter, bucket: &str) -> Result<Vec<TimeSeriesPoint>> {
-    let fmt = match bucket {
-        "hour" => "substr(ts, 1, 13)",
-        "week" => "strftime('%Y-%W', ts)",
-        "month" => "substr(ts, 1, 7)",
-        _ => "substr(ts, 1, 10)",
+/// Upper bound on the number of points generated when filling empty buckets.
+const MAX_SERIES_POINTS: usize = 1000;
+
+fn series_kind(bucket: &str) -> &'static str {
+    match bucket {
+        "hour" => "hour",
+        "week" => "week",
+        "month" => "month",
+        _ => "day",
+    }
+}
+
+/// SQL expression producing the bucket label in the user's local time.
+fn series_bucket_sql(kind: &str) -> &'static str {
+    match kind {
+        "hour" => "strftime('%Y-%m-%dT%H', ts, 'localtime')",
+        // Monday of the local week: move to the week's Sunday, then back 6 days.
+        "week" => "date(ts, 'localtime', 'weekday 0', '-6 days')",
+        "month" => "strftime('%Y-%m', ts, 'localtime')",
+        _ => "strftime('%Y-%m-%d', ts, 'localtime')",
+    }
+}
+
+fn format_bucket(kind: &str, local: &DateTime<Local>) -> String {
+    match kind {
+        "hour" => local.format("%Y-%m-%dT%H").to_string(),
+        "week" => {
+            let date = local.date_naive();
+            let monday = date - chrono::Days::new(date.weekday().num_days_from_monday() as u64);
+            monday.format("%Y-%m-%d").to_string()
+        }
+        "month" => local.format("%Y-%m").to_string(),
+        _ => local.format("%Y-%m-%d").to_string(),
+    }
+}
+
+fn parse_bucket_local(kind: &str, label: &str) -> Option<DateTime<Local>> {
+    let naive = if kind == "hour" {
+        let date = NaiveDate::parse_from_str(label.get(0..10)?, "%Y-%m-%d").ok()?;
+        let hour: u32 = label.get(11..13)?.parse().ok()?;
+        date.and_hms_opt(hour, 0, 0)?
+    } else if kind == "month" {
+        NaiveDate::parse_from_str(&format!("{label}-01"), "%Y-%m-%d")
+            .ok()?
+            .and_hms_opt(0, 0, 0)?
+    } else {
+        NaiveDate::parse_from_str(label, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?
     };
+    Local.from_local_datetime(&naive).earliest()
+}
+
+fn advance_bucket(kind: &str, cursor: &DateTime<Local>) -> Option<DateTime<Local>> {
+    let next_date = match kind {
+        "hour" => return cursor.checked_add_signed(Duration::hours(1)),
+        "week" => cursor.date_naive() + chrono::Days::new(7),
+        "month" => {
+            let d = cursor.date_naive();
+            let (y, m) = (d.year(), d.month());
+            let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+            NaiveDate::from_ymd_opt(ny, nm, 1)?
+        }
+        _ => cursor.date_naive() + chrono::Days::new(1),
+    };
+    Local
+        .from_local_datetime(&next_date.and_hms_opt(0, 0, 0)?)
+        .earliest()
+}
+
+/// Fills buckets with no records with zero points between the requested local
+/// range bounds (or the first bucket / now when absent). Returns the points
+/// unfilled when the range would materialise more than [`MAX_SERIES_POINTS`].
+fn fill_series_gaps(
+    kind: &str,
+    points: Vec<TimeSeriesPoint>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Vec<TimeSeriesPoint> {
+    if points.is_empty() {
+        return points;
+    }
+    let start = from
+        .and_then(parse_ts)
+        .map(|ts| ts.with_timezone(&Local))
+        .or_else(|| parse_bucket_local(kind, &points[0].bucket));
+    let Some(start) = start else {
+        return points;
+    };
+    let end = to
+        .and_then(parse_ts)
+        .map(|ts| ts.with_timezone(&Local))
+        .unwrap_or_else(Local::now);
+    let Some(cursor_start) = parse_bucket_local(kind, &format_bucket(kind, &start)) else {
+        return points;
+    };
+
+    let mut bucket_count = 0usize;
+    let mut probe = Some(cursor_start);
+    while let Some(cur) = probe {
+        if cur >= end {
+            break;
+        }
+        bucket_count += 1;
+        if bucket_count > MAX_SERIES_POINTS {
+            return points;
+        }
+        probe = advance_bucket(kind, &cur);
+    }
+
+    let mut by_bucket: HashMap<String, TimeSeriesPoint> =
+        points.iter().cloned().map(|p| (p.bucket.clone(), p)).collect();
+    let mut filled: Vec<TimeSeriesPoint> = Vec::with_capacity(bucket_count);
+    let mut cursor = cursor_start;
+    while cursor < end {
+        let key = format_bucket(kind, &cursor);
+        if !filled.last().map(|p| p.bucket == key).unwrap_or(false) {
+            let point = by_bucket.remove(&key).unwrap_or_else(|| TimeSeriesPoint {
+                bucket: key,
+                requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                total_tokens: 0,
+                estimated_cost_usd: 0.0,
+                reported_cost_usd: 0.0,
+            });
+            filled.push(point);
+        }
+        let Some(next) = advance_bucket(kind, &cursor) else {
+            break;
+        };
+        cursor = next;
+    }
+    if !by_bucket.is_empty() {
+        filled.extend(by_bucket.into_values());
+    }
+    filled.sort_by(|a, b| a.bucket.cmp(&b.bucket));
+    filled
+}
+
+/// Bucketed time series in the user's local timezone. `bucket` is one of
+/// `hour`, `day`, `week`, `month`; empty buckets inside the range are zero-filled.
+pub fn usage_series(db: &Database, filter: &UsageFilter, bucket: &str) -> Result<Vec<TimeSeriesPoint>> {
+    let kind = series_kind(bucket);
+    let fmt = series_bucket_sql(kind);
     let (clause, args) = filter.where_clause();
     let sql = format!(
         "SELECT {fmt} AS bucket, COUNT(*), IFNULL(SUM(input_tokens),0), IFNULL(SUM(output_tokens),0),
@@ -327,7 +479,12 @@ pub fn usage_series(db: &Database, filter: &UsageFilter, bucket: &str) -> Result
     for r in rows {
         out.push(r?);
     }
-    Ok(out)
+    Ok(fill_series_gaps(
+        kind,
+        out,
+        filter.from.as_deref(),
+        filter.to.as_deref(),
+    ))
 }
 
 /// Per-model series, used by the stacked charts on the Analytics page.
@@ -366,17 +523,19 @@ pub struct SessionRow {
     pub requests: i64,
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
+    pub unpriced_requests: i64,
 }
 
 pub fn list_sessions(db: &Database, tool_id: Option<&str>, limit: i64) -> Result<Vec<SessionRow>> {
     let base = "SELECT s.session_id, s.tool_id, IFNULL(t.display_name, s.tool_id), s.provider_id, s.project, s.title,
                        s.started_at, s.last_activity_at, s.models_json,
-                       IFNULL(u.requests, 0), IFNULL(u.tokens, 0), IFNULL(u.cost, 0)
+                       IFNULL(u.requests, 0), IFNULL(u.tokens, 0), IFNULL(u.cost, 0), IFNULL(u.unpriced, 0)
                 FROM usage_sessions s
                 LEFT JOIN ai_tools t ON t.id = s.tool_id
                 LEFT JOIN (SELECT session_id, COUNT(*) requests,
                                   SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) tokens,
-                                  SUM(IFNULL(estimated_cost_usd,0)) cost
+                                  SUM(IFNULL(estimated_cost_usd,0)) cost,
+                                  SUM(CASE WHEN estimated_cost_usd IS NULL AND COALESCE(reported_cost_usd, 0) <= 0 THEN 1 ELSE 0 END) unpriced
                            FROM usage_records GROUP BY session_id) u ON u.session_id = s.session_id";
     let sql = match tool_id {
         Some(_) => format!("{base} WHERE s.tool_id = ?1 ORDER BY IFNULL(s.last_activity_at, s.started_at) DESC LIMIT ?2"),
@@ -398,6 +557,7 @@ pub fn list_sessions(db: &Database, tool_id: Option<&str>, limit: i64) -> Result
             requests: r.get(9)?,
             total_tokens: r.get(10)?,
             estimated_cost_usd: r.get(11)?,
+            unpriced_requests: r.get(12)?,
         })
     };
     let rows = match tool_id {
@@ -781,7 +941,7 @@ pub struct RegisteredModel {
 /// even after they disappear from a provider's current configuration.
 pub fn list_models(db: &Database) -> Result<Vec<RegisteredModel>> {
     let mut stmt = db.connection().prepare(
-        "SELECT m.provider_id, m.model_id, m.display_name, m.first_seen_at, m.last_seen_at,
+        "SELECT m.provider_id, m.model_id, m.first_seen_at, m.last_seen_at,
                 IFNULL(u.requests, 0), IFNULL(u.tokens, 0)
          FROM models m
          LEFT JOIN (SELECT provider_id, model_id, COUNT(*) requests,
@@ -791,14 +951,16 @@ pub fn list_models(db: &Database) -> Result<Vec<RegisteredModel>> {
          ORDER BY IFNULL(u.tokens, 0) DESC, m.model_id",
     )?;
     let rows = stmt.query_map([], |r| {
+        let provider_id: String = r.get(0)?;
+        let model_id: String = r.get(1)?;
         Ok(RegisteredModel {
-            provider_id: r.get(0)?,
-            model_id: r.get(1)?,
-            display_name: r.get(2)?,
-            first_seen_at: r.get(3)?,
-            last_seen_at: r.get(4)?,
-            requests: r.get(5)?,
-            total_tokens: r.get(6)?,
+            display_name: crate::models::friendly_display_name(&provider_id, &model_id),
+            provider_id,
+            model_id,
+            first_seen_at: r.get(2)?,
+            last_seen_at: r.get(3)?,
+            requests: r.get(4)?,
+            total_tokens: r.get(5)?,
         })
     })?;
     let mut out = Vec::new();
@@ -867,12 +1029,6 @@ mod tests {
     use super::*;
     use crate::db::repo;
     use crate::db::Database;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static SEED_BUCKET_DAY_3: RefCell<Option<String>> = const { RefCell::new(None) };
-        static SEED_BUCKET_DAY_2: RefCell<Option<String>> = const { RefCell::new(None) };
-    }
 
     fn seed(db: &Database) {
         repo::ensure_provider(db, "anthropic", "Anthropic", "subscription").unwrap();
@@ -892,23 +1048,23 @@ mod tests {
             estimated_cost_usd: Some(cost),
             cost_source: QuotaSource::ApiEquivalentCost,
         };
-        // Dates are relative to today so retention/filters stay valid whenever
-        // the suite runs: one row three days back, three rows two days back.
+        // Dates are relative to today (local, matching the local-time buckets)
+        // so retention/filters stay valid whenever the suite runs: one row three
+        // days back, three rows two days back.
         let day = |days_ago: u32, h: u32| {
-            (chrono::Utc::now().date_naive() - chrono::Days::new(days_ago as u64))
-                .and_hms_opt(h, 0, 0)
-                .unwrap()
-                .and_utc()
+            let date = chrono::Local::now().date_naive() - chrono::Days::new(days_ago as u64);
+            let naive = date.and_hms_opt(h, 0, 0).unwrap();
+            chrono::Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|| naive.and_utc())
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         };
-        let day_str = |days_ago: u32| (chrono::Utc::now().date_naive() - chrono::Days::new(days_ago as u64)).to_string();
         repo::insert_usage_record_counted(db, &mk("k1", "anthropic", "claude-opus-4-5", "claude-code", &day(3, 10), 1000, 0.10)).unwrap();
         repo::insert_usage_record_counted(db, &mk("k2", "anthropic", "claude-sonnet-4-5", "claude-code", &day(2, 10), 500, 0.02)).unwrap();
         repo::insert_usage_record_counted(db, &mk("k3", "openrouter", "deepseek/deepseek-v3", "opencode", &day(2, 11), 2000, 0.01)).unwrap();
         repo::insert_usage_record_counted(db, &mk("k4", "openrouter", "qwen/qwen3-coder", "opencode", &day(2, 12), 300, 0.005)).unwrap();
-        // Expose the expected bucket labels to tests that assert on the series.
-        SEED_BUCKET_DAY_3.with(|c| *c.borrow_mut() = Some(day_str(3)));
-        SEED_BUCKET_DAY_2.with(|c| *c.borrow_mut() = Some(day_str(2)));
     }
 
     #[test]
@@ -943,13 +1099,61 @@ mod tests {
         assert_eq!(totals.input_tokens, 3800);
         assert!((totals.estimated_cost_usd - 0.135).abs() < 1e-9);
         let series = usage_series(&db, &UsageFilter::default(), "day").unwrap();
-        assert_eq!(series.len(), 2);
-        let day3 = SEED_BUCKET_DAY_3.with(|c| c.borrow().clone().unwrap());
-        let day2 = SEED_BUCKET_DAY_2.with(|c| c.borrow().clone().unwrap());
-        assert_eq!(series[0].bucket, day3);
+        // Day 3 through today: the empty days in between are zero-filled.
+        let today = chrono::Local::now().date_naive();
+        let expected: Vec<String> = (0..=3u64)
+            .rev()
+            .map(|ago| (today - chrono::Days::new(ago)).format("%Y-%m-%d").to_string())
+            .collect();
+        assert_eq!(series.iter().map(|p| p.bucket.clone()).collect::<Vec<_>>(), expected);
         assert_eq!(series[0].requests, 1);
-        assert_eq!(series[1].bucket, day2);
         assert_eq!(series[1].requests, 3);
+        assert_eq!(series[2].requests, 0);
+        assert_eq!(series[2].total_tokens, 0);
+        assert_eq!(series[3].requests, 0);
+    }
+
+    #[test]
+    fn usage_series_fills_gaps_within_local_range() {
+        let db = Database::open_in_memory().unwrap();
+        seed(&db);
+        let local_midnight = |offset_days: i64| {
+            let date = chrono::Local::now().date_naive() + chrono::Duration::days(offset_days);
+            let naive = date.and_hms_opt(0, 0, 0).unwrap();
+            chrono::Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|| naive.and_utc())
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+
+        // Two days back through today: day-1 has no records and gets a zero point.
+        let filter = UsageFilter {
+            from: Some(local_midnight(-2)),
+            to: Some(local_midnight(1)),
+            ..Default::default()
+        };
+        let series = usage_series(&db, &filter, "day").unwrap();
+        assert_eq!(series.len(), 3);
+        assert_eq!(series[0].requests, 3);
+        assert_eq!(series[1].requests, 0);
+        assert_eq!(series[2].requests, 0);
+
+        // A 60-day hourly range exceeds the fill cap: returned unfilled.
+        let wide = UsageFilter {
+            from: Some(local_midnight(-60)),
+            ..Default::default()
+        };
+        let sparse = usage_series(&db, &wide, "hour").unwrap();
+        assert_eq!(sparse.len(), 4, "only the four hours with records, no zero-filled hours");
+
+        // No records at all stays empty.
+        let empty = UsageFilter {
+            from: Some(local_midnight(2)),
+            ..Default::default()
+        };
+        assert!(usage_series(&db, &empty, "day").unwrap().is_empty());
     }
 
     #[test]
@@ -960,6 +1164,68 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let or = rows.iter().find(|r| r.provider_id == "openrouter").unwrap();
         assert_eq!(or.model_count, 2);
+        // Ordered by the real token sum: openrouter (3450) before anthropic (2250).
+        assert_eq!(rows[0].provider_id, "openrouter");
+    }
+
+    #[test]
+    fn provider_usage_display_name_is_the_provider_not_the_integration_alias() {
+        let db = Database::open_in_memory().unwrap();
+        seed(&db);
+        // The integration row may carry the adapter name ("Claude Code").
+        repo::ensure_provider(&db, "anthropic", "Claude Code", "subscription").unwrap();
+        let rows = usage_by_provider(&db, &UsageFilter::default()).unwrap();
+        let anthropic = rows.iter().find(|r| r.provider_id == "anthropic").unwrap();
+        assert_eq!(anthropic.display_name, "Anthropic");
+    }
+
+    #[test]
+    fn unpriced_requests_are_counted_across_queries() {
+        let db = Database::open_in_memory().unwrap();
+        seed(&db);
+        // k1 has neither an estimated cost nor a reported cost.
+        db.connection()
+            .execute("UPDATE usage_records SET estimated_cost_usd = NULL WHERE dedupe_key = 'k1'", [])
+            .unwrap();
+        // k2 is priced by its provider even without an estimate.
+        db.connection()
+            .execute(
+                "UPDATE usage_records SET estimated_cost_usd = NULL, reported_cost_usd = 0.5 WHERE dedupe_key = 'k2'",
+                [],
+            )
+            .unwrap();
+
+        let totals = usage_totals(&db, &UsageFilter::default()).unwrap();
+        assert_eq!(totals.unpriced_requests, 1);
+
+        let models = usage_by_model(&db, &UsageFilter::default()).unwrap();
+        let opus = models.iter().find(|m| m.model_id == "claude-opus-4-5").unwrap();
+        assert_eq!(opus.unpriced_requests, 1);
+        let sonnet = models.iter().find(|m| m.model_id == "claude-sonnet-4-5").unwrap();
+        assert_eq!(sonnet.unpriced_requests, 0, "provider-reported cost is priced");
+
+        let providers = usage_by_provider(&db, &UsageFilter::default()).unwrap();
+        let anthropic = providers.iter().find(|p| p.provider_id == "anthropic").unwrap();
+        assert_eq!(anthropic.unpriced_requests, 1);
+        let openrouter = providers.iter().find(|p| p.provider_id == "openrouter").unwrap();
+        assert_eq!(openrouter.unpriced_requests, 0);
+
+        repo::upsert_session(
+            &db,
+            &UsageSession {
+                session_id: "sess-1".into(),
+                tool_id: ToolId::new("claude-code"),
+                provider_id: ProviderId::new("anthropic"),
+                project: None,
+                title: None,
+                started_at: Some(now_utc()),
+                last_activity_at: Some(now_utc()),
+                models: vec!["claude-opus-4-5".into()],
+            },
+        )
+        .unwrap();
+        let sessions = list_sessions(&db, None, 10).unwrap();
+        assert_eq!(sessions[0].unpriced_requests, 1);
     }
 
     #[test]
@@ -978,7 +1244,7 @@ mod tests {
         seed(&db);
         let cfg = crate::settings::RetentionSettings { usage_days: 1, quota_days: 0, history_days: 0 };
         let (usage_deleted, _, _) = apply_retention(&db, &cfg).unwrap();
-        assert_eq!(usage_deleted, 4, "seeded rows are from 2026-12-24/25, older than 1 day relative to now");
+        assert_eq!(usage_deleted, 4, "seeded rows are 2-3 days old, older than 1 day relative to now");
     }
 
     #[test]

@@ -14,7 +14,7 @@ import {
   YAxis,
 } from "recharts";
 import type { ModelUsageRow, ProviderUsageRow, TimeSeriesPoint } from "../types";
-import { formatTokens, formatUsd } from "../services/format";
+import { formatBucketLabel, formatTokens, formatUsd, type BucketType } from "../services/format";
 
 const axisStyle = { fontSize: 11, fill: "var(--text-subtle)" };
 const gridStroke = "color-mix(in srgb, var(--text) 10%, transparent)";
@@ -46,11 +46,19 @@ function ChartTooltip({ active, payload, label }: any) {
   );
 }
 
-/** Daily token trend (input / output / cache). */
-export function TokenTrendChart({ data, height = 220 }: { data: TimeSeriesPoint[]; height?: number }) {
+/** Token trend (input / output / cache) bucketed by hour, day, week or month. */
+export function TokenTrendChart({
+  data,
+  height = 220,
+  bucket,
+}: {
+  data: TimeSeriesPoint[];
+  height?: number;
+  bucket?: BucketType;
+}) {
   const rows = data.map((d) => ({
     ...d,
-    label: d.bucket.length > 10 ? d.bucket.slice(5) : d.bucket.slice(5),
+    label: formatBucketLabel(d.bucket, bucket),
   }));
   return (
     <ResponsiveContainer width="100%" height={height}>
@@ -66,7 +74,7 @@ export function TokenTrendChart({ data, height = 220 }: { data: TimeSeriesPoint[
           </linearGradient>
         </defs>
         <CartesianGrid stroke={gridStroke} vertical={false} />
-        <XAxis dataKey="label" tick={axisStyle} tickLine={false} axisLine={false} />
+        <XAxis dataKey="label" tick={axisStyle} tickLine={false} axisLine={false} minTickGap={28} interval="preserveStartEnd" />
         <YAxis tick={axisStyle} tickLine={false} axisLine={false} tickFormatter={(v) => formatTokens(v)} width={54} />
         <Tooltip content={<ChartTooltip />} />
         <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -103,13 +111,21 @@ export function TokenTrendChart({ data, height = 220 }: { data: TimeSeriesPoint[
 }
 
 /** Cost trend — API-equivalent estimates and provider-reported cost. */
-export function CostTrendChart({ data, height = 200 }: { data: TimeSeriesPoint[]; height?: number }) {
-  const rows = data.map((d) => ({ ...d, label: d.bucket.slice(5) }));
+export function CostTrendChart({
+  data,
+  height = 200,
+  bucket,
+}: {
+  data: TimeSeriesPoint[];
+  height?: number;
+  bucket?: BucketType;
+}) {
+  const rows = data.map((d) => ({ ...d, label: formatBucketLabel(d.bucket, bucket) }));
   return (
     <ResponsiveContainer width="100%" height={height}>
       <LineChart data={rows} margin={{ top: 6, right: 8, left: -18, bottom: 0 }}>
         <CartesianGrid stroke={gridStroke} vertical={false} />
-        <XAxis dataKey="label" tick={axisStyle} tickLine={false} axisLine={false} />
+        <XAxis dataKey="label" tick={axisStyle} tickLine={false} axisLine={false} minTickGap={28} interval="preserveStartEnd" />
         <YAxis tick={axisStyle} tickLine={false} axisLine={false} tickFormatter={(v) => formatUsd(v)} width={62} />
         <Tooltip content={<ChartTooltip />} />
         <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -179,7 +195,7 @@ export function ProviderComparisonChart({ providers, height = 220 }: { providers
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={rows} margin={{ top: 6, right: 8, left: -18, bottom: 0 }}>
         <CartesianGrid stroke={gridStroke} vertical={false} />
-        <XAxis dataKey="name" tick={axisStyle} tickLine={false} axisLine={false} />
+        <XAxis dataKey="name" tick={axisStyle} tickLine={false} axisLine={false} minTickGap={16} interval="preserveStartEnd" />
         <YAxis tick={axisStyle} tickLine={false} axisLine={false} tickFormatter={(v) => formatTokens(v)} width={54} />
         <Tooltip content={<ChartTooltip />} />
         <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -201,7 +217,7 @@ export function QuotaHistoryChart({
     <ResponsiveContainer width="100%" height={height}>
       <LineChart data={points} margin={{ top: 6, right: 8, left: -18, bottom: 0 }}>
         <CartesianGrid stroke={gridStroke} vertical={false} />
-        <XAxis dataKey="t" tick={axisStyle} tickLine={false} axisLine={false} />
+        <XAxis dataKey="t" tick={axisStyle} tickLine={false} axisLine={false} minTickGap={20} interval="preserveStartEnd" />
         <YAxis domain={[0, 100]} tick={axisStyle} tickLine={false} axisLine={false} tickFormatter={(v) => `${v}%`} width={44} />
         <Tooltip content={<ChartTooltip />} />
         <Line type="monotone" dataKey="used" name="Used %" stroke="var(--color-brand-500)" strokeWidth={2} dot={false} />

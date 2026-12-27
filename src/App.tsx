@@ -13,7 +13,7 @@ import { SessionsPage } from "./pages/Sessions";
 import { AlertsPage } from "./pages/Alerts";
 import { SettingsPage } from "./pages/Settings";
 import { OverlayPanel } from "./components/OverlayPanel";
-import { usePolling, useTheme } from "./hooks";
+import { ShowCostEstimatesContext, usePolling, useTheme } from "./hooks";
 import { AlertTriangle } from "lucide-react";
 
 /** Reads the window kind from the URL: `#/overlay` renders the taskbar panel. */
@@ -35,22 +35,23 @@ export default function App() {
   const [page, setPage] = useState<PageKey>(initial.page);
   const [selectedProvider, setSelectedProvider] = useState<string | null>(initial.providerId);
   const [collecting, setCollecting] = useState(false);
-  const [overlayVisible, setOverlayVisible] = useState(true);
+  const [overlayOverride, setOverlayOverride] = useState<boolean | null>(null);
   const [collectError, setCollectError] = useState<string | null>(null);
-  const [settings, setSettings] = useState<AppSettings | null>(null);
 
   const status = usePolling(() => api.monitorStatus(), 5_000, []);
+  // Settings are polled so the header label follows changes made from the
+  // overlay itself, the tray or the Settings page.
+  const settingsQuery = usePolling(() => api.settings(), 5_000, []);
+  const settings: AppSettings | null = settingsQuery.data;
   useTheme(settings?.theme ?? "system");
 
+  const settingsOverlayEnabled = settings?.overlay.enabled;
+  // Clear the optimistic override once the polled setting changes (or on the
+  // first real load) so the label is always derived from the current setting.
   useEffect(() => {
-    api
-      .settings()
-      .then((loaded) => {
-        setSettings(loaded);
-        setOverlayVisible(loaded.overlay.enabled);
-      })
-      .catch(() => setSettings(null));
-  }, [page]);
+    setOverlayOverride(null);
+  }, [settingsOverlayEnabled]);
+  const overlayVisible = overlayOverride ?? settingsOverlayEnabled ?? true;
 
   // Keep the URL in sync so the tray/overlay can deep-link to a page.
   useEffect(() => {
@@ -97,54 +98,59 @@ export default function App() {
   const toggleOverlay = useCallback(async () => {
     const previous = overlayVisible;
     const next = !previous;
-    setOverlayVisible(next);
+    setOverlayOverride(next);
     try {
       await api.setOverlayVisible(next);
+      settingsQuery.refresh();
     } catch {
-      setOverlayVisible(previous);
+      setOverlayOverride(previous);
     }
-  }, [overlayVisible]);
+  }, [overlayVisible, settingsQuery]);
 
   if (isOverlay) {
     return <OverlayPanel />;
   }
 
+  const showCostEstimates = settings?.showCostEstimates ?? true;
+
   return (
-    <AppShell
-      page={page}
-      onNavigate={navigate}
-      status={status.data}
-      onCollect={collect}
-      collecting={collecting}
-      onToggleOverlay={toggleOverlay}
-      overlayVisible={overlayVisible}
-      banner={
-        <>
-          {usingPreviewData && (
-            <div className="px-5 pt-3">
-              <Banner tone="warn">{previewBannerText}</Banner>
-            </div>
-          )}
-          {collectError && (
-            <div className="px-5 pt-3">
-              <Banner tone="danger">
-                <span className="inline-flex items-center gap-1.5">
-                  <AlertTriangle size={13} /> Collection failed: {collectError}
-                </span>
-              </Banner>
-            </div>
-          )}
-        </>
-      }
-    >
-      {page === "dashboard" && <DashboardPage onOpenProvider={openProvider} />}
-      {page === "providers" && <ProvidersPage selectedProvider={selectedProvider} onSelect={setSelectedProvider} />}
-      {page === "opencode" && <OpenCodePage onOpenProvider={openProvider} />}
-      {page === "models" && <ModelsPage />}
-      {page === "analytics" && <AnalyticsPage />}
-      {page === "sessions" && <SessionsPage />}
-      {page === "alerts" && <AlertsPage />}
-      {page === "settings" && <SettingsPage />}
-    </AppShell>
+    <ShowCostEstimatesContext.Provider value={showCostEstimates}>
+      <AppShell
+        page={page}
+        onNavigate={navigate}
+        status={status.data}
+        onCollect={collect}
+        collecting={collecting}
+        onToggleOverlay={toggleOverlay}
+        overlayVisible={overlayVisible}
+        banner={
+          <>
+            {usingPreviewData && (
+              <div className="px-5 pt-3">
+                <Banner tone="warn">{previewBannerText}</Banner>
+              </div>
+            )}
+            {collectError && (
+              <div className="px-5 pt-3">
+                <Banner tone="danger">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle size={13} /> Collection failed: {collectError}
+                  </span>
+                </Banner>
+              </div>
+            )}
+          </>
+        }
+      >
+        {page === "dashboard" && <DashboardPage onOpenProvider={openProvider} />}
+        {page === "providers" && <ProvidersPage selectedProvider={selectedProvider} onSelect={setSelectedProvider} />}
+        {page === "opencode" && <OpenCodePage onOpenProvider={openProvider} />}
+        {page === "models" && <ModelsPage />}
+        {page === "analytics" && <AnalyticsPage />}
+        {page === "sessions" && <SessionsPage />}
+        {page === "alerts" && <AlertsPage />}
+        {page === "settings" && <SettingsPage />}
+      </AppShell>
+    </ShowCostEstimatesContext.Provider>
   );
 }
