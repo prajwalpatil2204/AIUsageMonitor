@@ -2,6 +2,25 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.1.0] — 2026-12-27
+
+### Changed
+
+- The app no longer uses Microsoft Edge WebView2. All windows are now native,
+  which cuts memory use from about 213 MB to about 10 MB in the tray and 15 MB
+  with the dashboard open. The installer removes the old WebView2 files.
+- Settings are saved as you change them; there is no Save button any more.
+- Closing the dashboard to the tray frees its memory.
+- "Restore a backup" opens a file dialog, and saves the current data first.
+- Sessions that only repeat the requests of an earlier Claude Code session are no
+  longer listed with 0 requests.
+- All times are shown in local time.
+
+### Fixed
+
+- "Limit reset" is only announced when a limit really started again, not when a
+  provider corrects its reset time.
+
 ## [1.0.9] — 2026-12-27
 
 ### Fixed

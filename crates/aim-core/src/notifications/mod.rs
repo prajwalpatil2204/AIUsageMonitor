@@ -81,7 +81,7 @@ pub fn threshold_notifications(
                     q.resets_at
                         .as_deref()
                         .and_then(crate::util_time::parse_ts)
-                        .map(|t| format!(", resets on {}", t.with_timezone(&chrono::Local).format("%-d %b at %H:%M")))
+                        .map(|t| format!(", resets on {}", t.with_timezone(&chrono::Local).format("%-d %b at %-I:%M %p")))
                         .unwrap_or_default()
                 ),
             });

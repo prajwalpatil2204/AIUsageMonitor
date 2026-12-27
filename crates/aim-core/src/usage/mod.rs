@@ -4,7 +4,7 @@
 //! Every record that enters the database passes through [`enrich`], which asks
 //! the cost engine for an API-equivalent estimate (clearly labelled) unless the
 //! tool reported its own cost. Aggregations used by the dashboard, the OpenCode
-//! views and the analytics page are implemented here in Rust so the frontend
+//! views and the analytics page are implemented here so the interface
 //! never derives authoritative numbers.
 
 use crate::db::repo::queries::{self, ModelUsageRow, ProviderUsageRow, SessionRow, TimeSeriesPoint, UsageFilter, UsageTotals};

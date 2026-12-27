@@ -1,6 +1,6 @@
 //! Read-side repository: every query the UI needs.
 //!
-//! All aggregation happens here, in Rust — the React frontend never computes
+//! All aggregation happens here, in Rust — the interface never computes
 //! authoritative usage or quota numbers itself.
 
 use crate::db::Database;

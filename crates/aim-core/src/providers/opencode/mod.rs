@@ -612,7 +612,7 @@ fn free_limit_quota(limit: Option<&FreeLimit>, now: DateTime<Utc>) -> QuotaRecor
     }
     let mut detail = "OpenCode does not report how much free usage is left, only when the limit is reached. The reset time appears here when that happens.".to_string();
     if let Some(at) = limit.and_then(|l| ts_from_ms(l.last_hit_ms)) {
-        detail.push_str(&format!(" Last reached on {}.", at.with_timezone(&Local).format("%-d %b %Y at %H:%M")));
+        detail.push_str(&format!(" Last reached on {}.", at.with_timezone(&Local).format("%-d %b at %-I:%M %p")));
     }
     unavailable_quota(PROVIDER_ID, DISPLAY_NAME, Some(TOOL_ID), FREE_LIMIT_LABEL, WindowType::ProviderSpecific, &detail, now)
 }

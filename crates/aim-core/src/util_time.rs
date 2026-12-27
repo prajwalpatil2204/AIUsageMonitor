@@ -1,6 +1,6 @@
 //! Time helpers. All timestamps inside the application are stored as RFC3339
 //! strings in UTC; conversion to the user's local timezone happens only at the
-//! very edge (the React frontend).
+//! very edge (the interface).
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 

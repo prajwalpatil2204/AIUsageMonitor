@@ -1,0 +1,226 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Page, QuotaBlock, Tone } from "types.slint";
+import { Actions, Banner, Btn, Icon, Label, Paragraph, QuotaBlockView, Theme } from "widgets.slint";
+import { AlertsPage, AnalyticsPage, App, DashboardPage, ModelsPage, OpenCodePage, ProviderPage, ProvidersPage, SessionsPage, SettingsPage, Views } from "pages.slint";
+
+export * from "types.slint";
+export { Actions, App, Theme, Views }
+
+struct NavItem { page: Page, title: string, icon: string }
+
+export component MainWindow inherits Window {
+    title: "AI Usage Monitor";
+    icon: @image-url("../icons/128x128.png");
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 940px;
+    min-height: 560px;
+    background: Theme.surface;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
+
+    in property <bool> dark <=> Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    property <Page> shown: App.page;
+    changed shown => { scroll.content-y = 0; }
+
+    VerticalLayout {
+        Rectangle {
+            height: 52px;
+            background: Theme.raised;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 10px;
+                VerticalLayout { alignment: center; Image { source: @image-url("../icons/128x128.png"); width: 26px; height: 26px; } }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Label { text: "AI Usage Monitor"; font-weight: 600; }
+                    Label { text: App.sync-text; font-size: 11px; color: Theme.subtle; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Btn { text: App.overlay-visible ? "Hide overlay" : "Show overlay"; clicked => { App.toggle-overlay(); } }
+                        Btn { text: App.collecting ? "Collecting…" : "Collect now"; primary: true; enabled: !App.collecting; clicked => { App.collect(); } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            Rectangle {
+                width: 200px;
+                background: Theme.raised;
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 3px;
+                    for item in [
+                        { page: Page.dashboard, title: "Dashboard", icon: "\u{f246}" },
+                        { page: Page.providers, title: "Providers", icon: "\u{e71d}" },
+                        { page: Page.opencode, title: "OpenCode", icon: "\u{e943}" },
+                        { page: Page.models, title: "Models", icon: "\u{e950}" },
+                        { page: Page.analytics, title: "Analytics", icon: "\u{e9d2}" },
+                        { page: Page.sessions, title: "Sessions", icon: "\u{e81c}" },
+                        { page: Page.alerts, title: "Alerts", icon: "\u{ea8f}" },
+                        { page: Page.settings, title: "Settings", icon: "\u{e713}" },
+                    ]: nav := Rectangle {
+                        property <bool> current: App.page == item.page || (App.page == Page.provider && item.page == Page.providers);
+                        height: 38px;
+                        border-radius: 8px;
+                        border-width: keys.has-focus ? 2px : 0px;
+                        border-color: Theme.brand;
+                        background: current ? Theme.brand.with-alpha(0.14) : area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+                        accessible-role: tab;
+                        accessible-label: item.title;
+                        accessible-item-selected: current;
+                        accessible-action-default => { App.navigate(item.page); }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            spacing: 12px;
+                            Icon { text: item.icon; color: nav.current ? Theme.brand : Theme.muted; }
+                            Text {
+                                text: item.title;
+                                color: nav.current ? Theme.brand : Theme.text;
+                                font-weight: nav.current ? 600 : 400;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        keys := FocusScope {
+                            focus-on-click: false;
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == " ") { App.navigate(item.page); return accept; }
+                                return reject;
+                            }
+                        }
+                        area := TouchArea { mouse-cursor: pointer; clicked => { App.navigate(item.page); } }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Paragraph { text: App.monitor-text; font-size: 11px; color: Theme.subtle; }
+                }
+            }
+            scroll := ScrollView {
+                horizontal-stretch: 1;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 16px;
+                    alignment: start;
+                    if App.notice.text != "": Banner { tag: App.notice; }
+                    if App.page == Page.dashboard: DashboardPage { }
+                    if App.page == Page.providers: ProvidersPage { }
+                    if App.page == Page.provider: ProviderPage { }
+                    if App.page == Page.opencode: OpenCodePage { }
+                    if App.page == Page.models: ModelsPage { }
+                    if App.page == Page.analytics: AnalyticsPage { }
+                    if App.page == Page.sessions: SessionsPage { }
+                    if App.page == Page.alerts: AlertsPage { }
+                    if App.page == Page.settings: SettingsPage { }
+                }
+            }
+        }
+    }
+}
+
+/// Small panel above the taskbar. It is as tall as its content, up to
+/// `tallest`; Rust resizes the window when `wanted-height` changes.
+export component OverlayWindow inherits Window {
+    title: "AI Usage Monitor overlay";
+    no-frame: true;
+    background: Theme.raised;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
+
+    in property <bool> dark <=> Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    in property <bool> compact;
+    in property <bool> bars;
+    in property <bool> resets;
+    in property <bool> collecting;
+    in property <string> updated;
+    in property <string> message;
+    in property <[QuotaBlock]> blocks;
+    in property <length> tallest: 360px;
+    out property <length> wanted-height: min(tallest, 33px + content.preferred-height);
+
+    callback refresh();
+    callback toggle-compact();
+    callback open-dashboard();
+    callback hide-overlay();
+    callback height-changed();
+    changed wanted-height => { root.height-changed(); }
+
+    VerticalLayout {
+        Rectangle {
+            height: 32px;
+            background: Theme.text.with-alpha(0.04);
+            WindowMoveArea {
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 6px;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: root.collecting ? Theme.brand : Theme.tone(Tone.ok); }
+                    }
+                    Text { text: "AI Usage"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Label { text: root.updated; font-size: 11px; color: Theme.subtle; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            Btn { icon: "\u{e72c}"; hint: "Refresh now"; ghost: true; small: true; enabled: !root.collecting; clicked => { root.refresh(); } }
+                            Btn { icon: root.compact ? "\u{e70e}" : "\u{e70d}"; hint: root.compact ? "Show more" : "Show less"; ghost: true; small: true; clicked => { root.toggle-compact(); } }
+                            Btn { icon: "\u{e8a7}"; hint: "Open dashboard"; ghost: true; small: true; clicked => { root.open-dashboard(); } }
+                            Btn { icon: "\u{e711}"; hint: "Hide overlay"; ghost: true; small: true; clicked => { root.hide-overlay(); } }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        Flickable {
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                width: 100%;
+                padding: root.compact ? 6px : 10px;
+                spacing: root.compact ? 5px : 9px;
+                alignment: start;
+                if root.message != "": Paragraph { text: root.message; font-size: 11px; }
+                for block in root.blocks: QuotaBlockView { block: block; compact: root.compact; bars: root.bars; resets: root.resets; }
+            }
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <string> summary;
+    in property <bool> overlay-visible;
+    in property <bool> autostart;
+    icon: @image-url("../icons/32x32.png");
+    tooltip: summary;
+
+    callback open(Page);
+    callback open-last();
+    clicked => { root.open-last(); }
+    callback toggle-overlay();
+    callback refresh();
+    callback toggle-autostart();
+    callback quit();
+
+    Menu {
+        MenuItem { title: "Open dashboard"; activated => { root.open(Page.dashboard); } }
+        MenuItem { title: root.overlay-visible ? "Hide overlay" : "Show overlay"; activated => { root.toggle-overlay(); } }
+        MenuItem { title: "Collect now"; activated => { root.refresh(); } }
+        MenuItem { title: "Settings"; activated => { root.open(Page.settings); } }
+        MenuSeparator { }
+        MenuItem { title: "Start with Windows"; checkable: true; checked: root.autostart; activated => { root.toggle-autostart(); } }
+        MenuSeparator { }
+        MenuItem { title: "Exit"; activated => { root.quit(); } }
+    }
+}

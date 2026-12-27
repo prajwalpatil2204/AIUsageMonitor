@@ -1,0 +1,189 @@
+// Data the Rust side hands to the interface. Every text is ready to show; the
+// interface only lays it out.
+
+export enum Tone { neutral, ok, warn, danger, info }
+
+export enum Page { dashboard, providers, provider, opencode, models, analytics, sessions, alerts, settings }
+
+export struct Fact { label: string, value: string, tone: Tone }
+
+export struct Tile { label: string, value: string, hint: string, tone: Tone, icon: string }
+
+export struct Item { key: string, title: string, sub: string, value: string, value-sub: string }
+
+export struct QuotaRow {
+    label: string,
+    model: string,
+    /// 0 to 100, or -1 when there is no current reading.
+    used: float,
+    tone: Tone,
+    tightest: bool,
+    stale: bool,
+    /// "39% used" / "Reset, no new reading" / "Not available"
+    main: string,
+    /// "61% left"
+    left: string,
+    /// "resets in 3h 12m"
+    resets-in: string,
+    source: string,
+    source-tone: Tone,
+    resets: string,
+    detail: string,
+}
+
+export struct QuotaBlock {
+    id: string,
+    title: string,
+    account: string,
+    free: string,
+    note: string,
+    highlighted: bool,
+    rows: [QuotaRow],
+}
+
+export struct Series { name: string, color: color, line: string, area: string }
+export struct Tick { at: float, text: string }
+export struct HoverLine { name: string, value: string, color: color }
+export struct HoverPoint { title: string, lines: [HoverLine] }
+export struct Chart { series: [Series], x: [Tick], y: [Tick], points: [HoverPoint], count: int }
+
+export struct Bar { name: string, value: string, share: float, color: color }
+
+export struct Column { title: string, right: bool, share: float }
+export struct Tag { text: string, tone: Tone }
+export struct Cell { text: string, sub: string, tags: [Tag], muted: bool, action: string }
+export struct Row { key: string, selected: bool, cells: [Cell] }
+export struct Table {
+    id: string,
+    columns: [Column],
+    rows: [Row],
+    row-height: length,
+    clickable: bool,
+    /// "1-20 of 340", empty when everything fits on one page.
+    range: string,
+    has-previous: bool,
+    has-next: bool,
+}
+
+export enum RowKind { toggle, number, text, choice }
+
+export struct SettingRow {
+    id: string,
+    kind: RowKind,
+    label: string,
+    description: string,
+    on: bool,
+    value: int,
+    minimum: int,
+    maximum: int,
+    step: int,
+    suffix: string,
+    text: string,
+    placeholder: string,
+    options: [string],
+    index: int,
+    /// Shows a Remove button next to the switch.
+    removable: bool,
+}
+
+export struct SettingCard {
+    title: string,
+    subtitle: string,
+    facts: [Fact],
+    rows: [SettingRow],
+    /// key = action id, title = button text
+    buttons: [Item],
+    note: string,
+}
+
+export struct ProviderCard {
+    id: string,
+    name: string,
+    state: Tag,
+    plan: string,
+    description: string,
+    enabled: bool,
+    abilities: [Fact],
+    message: string,
+    error: string,
+    activity: string,
+}
+
+// ---------------------------------------------------------------- pages
+
+export struct DashboardView {
+    updated: string,
+    reported: Tag,
+    blocks: [QuotaBlock],
+    side: [Tile],
+    tiles: [Tile],
+    usage: Chart,
+    show-costs: bool,
+    costs: Chart,
+    models: [Item],
+    providers: [Item],
+    attention: string,
+    health: [ProviderCard],
+    disclaimer: string,
+}
+
+export struct ProviderView {
+    id: string,
+    name: string,
+    description: string,
+    banner: Tag,
+    has-quota: bool,
+    quota: QuotaBlock,
+    local: [Item],
+    facts: [Fact],
+    sources: string,
+    usage: Chart,
+    history: Chart,
+    models: [Item],
+    configurable: bool,
+    needs-secret: bool,
+    has-secret: bool,
+    docs-url: string,
+    is-claude: bool,
+    snippet: string,
+}
+
+export struct OpenCodeView {
+    tiles: [Tile],
+    blocks: [QuotaBlock],
+    quota-note: string,
+    has-usage: bool,
+    shared-note: string,
+    totals: [Tile],
+    usage: Chart,
+    providers: Table,
+    models: Table,
+    switches: [Item],
+    sessions: Table,
+}
+
+export struct ModelsView { tiles: [Tile], table: Table, bars: [Bar] }
+
+export struct AnalyticsView {
+    tiles: [Tile],
+    per: string,
+    usage: Chart,
+    show-costs: bool,
+    costs: Chart,
+    providers: [Bar],
+    models: [Bar],
+    table: Table,
+}
+
+export struct SessionsView {
+    tiles: [Tile],
+    table: Table,
+    has-detail: bool,
+    detail-id: string,
+    detail-facts: [Fact],
+    detail-models: [Item],
+}
+
+export struct AlertsView { thresholds: [SettingRow], events: [SettingRow], history: Table }
+
+export struct SettingsView { left: [SettingCard], right: [SettingCard], table-title: string, table-note: string, table: Table }

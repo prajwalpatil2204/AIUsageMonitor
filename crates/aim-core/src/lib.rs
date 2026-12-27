@@ -17,7 +17,7 @@
 //! engine.rs    collect → normalise → persist → alert orchestration
 //! ```
 //!
-//! The desktop shell (`src-tauri`) and the headless CLI (`aim-cli`) are thin
+//! The desktop app (`aim-app`) and the headless CLI (`aim-cli`) are thin
 //! layers over this crate; all authoritative numbers are produced here.
 
 pub mod db;

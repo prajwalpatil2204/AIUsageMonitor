@@ -1,6 +1,6 @@
 //! Domain types shared by collectors, the quota engine, the usage engine and
-//! the UI. Everything here is serialisable with `serde` so the Tauri commands
-//! can hand these structures to the React frontend unchanged.
+//! the UI. Everything here is serialisable with `serde` for
+//! the export and the CLI.
 //!
 //! A core product rule is encoded in these types: **we never conflate
 //! provider-reported quota with locally estimated consumption**. Every quota

@@ -1,27 +1,19 @@
 # Architecture
 
-AI Usage Monitor is a Tauri 2 desktop app: a platform-neutral Rust core, a thin
-Tauri shell, and a React frontend. Everything that reads data, computes costs or
-decides what to show lives in **aim-core** and is unit-tested there; the shell only
-wires it to Windows and the webview only renders it.
+AI Usage Monitor is a native Windows app written in Rust. Everything that reads
+data, computes costs or decides what a limit means lives in **aim-core** and is
+unit-tested there. **aim-app** draws the result and connects it to Windows.
 
 ```
-┌──────────────────────────── Windows process ────────────────────────────┐
-│  Tauri shell (src-tauri)                                                │
-│  ├── main window (1180×760)  ──┐                                        │
-│  ├── overlay window (340×320) ─┤  WebView2 → React frontend (src/)      │
-│  ├── tray icon                 │                                        │
-│  ├── autostart / toasts        │        │ invoke() IPC                  │
-│  ├── file watcher (notify)     │        ▼                               │
-│  └── scheduler thread ─────────┼── commands.rs (40 commands)            │
-│                                │        │                               │
-│  ┌─────────────────────────────▼────────────────────────────────────┐   │
-│  │ aim-core (pure Rust, no UI)                                      │   │
-│  │  Engine → ProviderAdapter registry → CollectionResult            │   │
-│  │  quota evaluation · pricing · notifications · retention          │   │
-│  │  SQLite (data.db) · settings · DPAPI secret store · logging      │   │
-│  └──────────────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────────────┘
+aim-app (one process)
+  main thread        tray icon, overlay window, dashboard window (Slint)
+  aim-queries        runs database queries for the open page
+  aim-scheduler      collects on a schedule, applies retention
+  aim-watcher        collects a tool shortly after its files change
+        |
+        v
+aim-core
+  providers -> engine -> SQLite -> quota / usage queries -> notifications
 ```
 
 ## aim-core
@@ -70,44 +62,40 @@ where the last pass stopped.
 - Estimates are labelled; provider-reported numbers are labelled; the two are
   never mixed into one unlabeled figure.
 
-## Tauri shell (src-tauri)
+## aim-app
 
-- `lib.rs` — `AppState` (DB handle, env, HTTP client, secret store, single-flight,
-  monitor status, log path); background scheduler thread (5 s tick, startup run);
-  `notify` file-watcher thread with debouncing and provider mapping; overlay
-  window behaviour (layered window opacity, `WS_EX_NOACTIVATE`, edge positioning)
-  on Windows; tray menu (open dashboard, toggle overlay, refresh, settings,
-  start-with-Windows, exit); single-instance plugin; close-to-tray.
-- `commands.rs` — the 40 IPC commands the frontend calls (`get_dashboard_summary`,
-  `collect_now`, `save_settings`, `set_provider_secret`, `export_data`, …).
-  Each command is a thin adapter over aim-core calls, returning DTOs that match
-  `src/services/ipc.ts`.
-- `capabilities/default.json` — least-privilege Tauri permissions (window,
-  notification, autostart).
+| File | Responsibility |
+| --- | --- |
+| `main.rs` | Start-up: single instance, logging, database, notifications. |
+| `state.rs` | Shared state, collection runs, scheduler and file watcher. Knows no windows; it calls `on_change` when there is new data. |
+| `backend.rs` | Queries and actions behind the pages. |
+| `ui/mod.rs` | Tray, overlay and dashboard: creates the windows, loads the data of the open page, handles every action. |
+| `ui/views.rs` | Turns core data into the structures of `ui/types.slint`. |
+| `ui/settings.rs` | The rows of the Settings page, and what changing them does. |
+| `format.rs`, `charts.rs` | Numbers, times and chart curves as text. |
+| `win.rs` | Everything that calls Windows directly: overlay style and position, notifications, autostart, dialogs. |
+| `ui/*.slint` | The interface. It only lays out texts that are ready to show. |
 
-## Frontend (src/)
+Rules that keep it small and responsive:
 
-- React 18 + TypeScript strict mode, Vite, Tailwind CSS v4, recharts, lucide icons.
-- Hash routing: `#/dashboard`, `#/providers`, `#/models`, `#/opencode`,
-  `#/analytics`, `#/sessions`, `#/alerts`, `#/settings`, plus the standalone
-  `#/overlay` route used by the overlay window.
-- `services/ipc.ts` — typed wrappers around `invoke()` with a preview-data
-  fallback (`services/previewData.ts`) so the UI runs in a plain browser for
-  development.
-- `services/format.ts` — all number/time/percent formatting (unit-tested), shared
-  by dashboard and overlay so both show identical values.
-- Components are presentational and receive evaluated data; all interpretation
-  (tightest window, tones, labels) happens in aim-core or `format.ts`.
+- The interface is drawn by Slint's software renderer. There is no browser
+  engine and no GPU context.
+- The dashboard window exists only while it is open. Closing it to the tray
+  frees its memory. The overlay is a separate window.
+- Database work never runs on the main thread. A result is dropped when the user
+  has moved to another page in the meantime.
+- The open page is refreshed every 10 seconds and after each collection, but not
+  while it is closed or minimised.
+- Settings are applied at once and written shortly after the last change.
 
 ## Storage layout (per user)
 
 ```
-%APPDATA%/ai-usage-monitor/
-├── data.db          # SQLite: usage_records, daily_rollups, sessions, models,
-│                    # quota_windows/snapshots, integration configs, settings,
-│                    # alert configs, notification/reset history, sync history
-├── secrets.dpapi    # DPAPI-encrypted secret blobs (user scope)
-└── logs/aim.log     # rolling, redacted
+%LOCALAPPDATA%\AIUsageMonitor\
+  ai-usage-monitor.db   usage, sessions, models, limits, settings, alerts, history
+  logs\                 rolling log, redacted
+  secrets.dpapi         API keys, encrypted by Windows
+  startup.log           start-up problems, written even when logging fails
 ```
 
 Retention is configurable (`usage_days`, `quota_days`, `history_days`; 0 = keep

@@ -2,8 +2,8 @@
 """Generate the AI Usage Monitor application icon set.
 
 Produces, from a single vector-ish description of a usage gauge:
-  src-tauri/icons/32x32.png, 128x128.png, 128x128@2x.png, icon.ico (multi-size)
-  src-tauri/icons/installer-header.bmp, installer-sidebar.bmp (NSIS welcome/finish art)
+  crates/aim-app/icons/32x32.png, 128x128.png, 128x128@2x.png, icon.ico (multi-size)
+  crates/aim-app/icons/installer-header.bmp, installer-sidebar.bmp (NSIS welcome/finish art)
 
 Pure standard library (zlib + struct) so it runs in any sandbox.
 """
@@ -12,7 +12,7 @@ import os
 import struct
 import zlib
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src-tauri", "icons")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "aim-app", "icons")
 
 # Palette (matches the app's dark UI)
 BG_TOP = (15, 23, 42)
