@@ -5,8 +5,11 @@
 //! screen, one that hides itself, and right-to-left languages. The rings never
 //! cover a button: they are only shown where the taskbar is empty.
 //!
-//! The window is not made a child of the taskbar. That would tie the message
-//! queues together, and a pause in this app would also stop the taskbar.
+//! The taskbar owns the window of the rings. While the Start menu or the search
+//! is open, Windows lifts the taskbar above all windows of normal apps, and only
+//! windows it owns come along. The window is not made a child of the taskbar:
+//! that would tie the message queues together, and a pause in this app would
+//! also stop the taskbar.
 
 use crate::win;
 use aim_core::settings::TaskbarPosition;
@@ -20,13 +23,14 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, SetWinEventHook, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UnhookWinEvent, HWINEVENTHOOK,
+    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ProcessIdPropertyId,
+    UnhookWinEvent, HWINEVENTHOOK,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, ShowWindow, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GW_HWNDNEXT, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WINEVENT_OUTOFCONTEXT, WS_EX_TOPMOST,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, GWLP_HWNDPARENT, GWL_EXSTYLE,
+    GW_HWNDNEXT, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WINEVENT_OUTOFCONTEXT, WS_EX_TOPMOST,
 };
 
 /// How often the buttons are read again. A new window is noticed at once.
@@ -193,7 +197,10 @@ unsafe fn read_room(automation: Option<&IUIAutomation>) -> Option<Room> {
 unsafe fn button_rects(automation: &IUIAutomation, bar: HWND) -> Result<Vec<RECT>> {
     let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &id.into());
     // The search box of Windows 10 can be a text field.
-    let condition = automation.CreateOrCondition(&kind(UIA_ButtonControlTypeId.0)?, &kind(UIA_EditControlTypeId.0)?)?;
+    let buttons = automation.CreateOrCondition(&kind(UIA_ButtonControlTypeId.0)?, &kind(UIA_EditControlTypeId.0)?)?;
+    // The rings are listed as a part of the taskbar, because it owns them.
+    let own = automation.CreatePropertyCondition(UIA_ProcessIdPropertyId, &(std::process::id() as i32).into())?;
+    let condition = automation.CreateAndCondition(&buttons, &automation.CreateNotCondition(&own)?)?;
     let cache = automation.CreateCacheRequest()?;
     cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
     let found = automation.ElementFromHandle(bar)?.FindAllBuildCache(TreeScope_Descendants, &condition, &cache)?;
@@ -257,11 +264,21 @@ pub fn visible() -> Option<Taskbar> {
     }
 }
 
+/// False after Windows removed the window together with the taskbar.
+pub fn exists(hwnd: HWND) -> bool {
+    unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
 pub fn hide(hwnd: HWND) {
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
 }
 
 impl Taskbar {
+    /// Changes when Windows restarts the taskbar.
+    pub fn id(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+
     /// Finds room for the rings. The lengths are logical pixels; the result is
     /// the start in physical pixels and whether the names fit.
     pub fn find_room(&self, full: Option<f64>, short: f64, wanted: TaskbarPosition) -> Option<(i32, bool)> {
@@ -280,10 +297,28 @@ impl Taskbar {
         };
         win::style_panel(hwnd);
         unsafe {
+            // The task view puts the taskbar above the rings, even though it owns
+            // them. The order cannot be read while the taskbar is lifted: then
+            // this moves the rings to the top at every check.
             let in_place = rect_of(hwnd) == Some(target) && IsWindowVisible(hwnd).as_bool();
             if !in_place || !is_above(hwnd, self.hwnd) {
                 move_to(hwnd, target);
             }
+            // Only found below the rings while it is not lifted.
+            if LINKED.get() != Some((hwnd, self.hwnd)) && is_above(hwnd, self.hwnd) {
+                self.link(hwnd);
+            }
+        }
+    }
+
+    /// Makes the taskbar the owner of the rings, once. The taskbar must not be
+    /// lifted at that moment: Windows would refuse, and leave the rings in the
+    /// upper layer. It also reports no owner while the taskbar is lifted, so the
+    /// link is remembered instead of asked for.
+    unsafe fn link(&self, hwnd: HWND) {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, self.hwnd.0 as isize);
+        if GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| owner == self.hwnd) {
+            LINKED.set(Some((hwnd, self.hwnd)));
         }
     }
 
@@ -340,6 +375,8 @@ unsafe fn is_above(hwnd: HWND, other: HWND) -> bool {
 thread_local! {
     /// The taskbar the hooks below belong to, and the hooks.
     static FOLLOWED: Cell<Option<(HWND, [HWINEVENTHOOK; 3])>> = const { Cell::new(None) };
+    /// The window of the rings and the taskbar that owns it.
+    static LINKED: Cell<Option<(HWND, HWND)>> = const { Cell::new(None) };
 }
 
 /// Reacts at once when the taskbar moves above the rings, hides itself or
