@@ -124,6 +124,8 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         overlay: RefCell::default(),
         rings: RefCell::default(),
         rings_check: Timer::default(),
+        rings_bar: Cell::default(),
+        rings_outdated: Cell::default(),
         hint: RefCell::default(),
         hint_delay: Timer::default(),
         hovered: RefCell::default(),
@@ -229,6 +231,9 @@ struct Ui {
     overlay: RefCell<Option<OverlayWindow>>,
     rings: RefCell<Option<TaskbarWindow>>,
     rings_check: Timer,
+    /// The taskbar the window of the rings was made for.
+    rings_bar: Cell<Option<isize>>,
+    rings_outdated: Cell<bool>,
     hint: RefCell<Option<HintWindow>>,
     hint_delay: Timer,
     /// Provider under the pointer and the middle of its ring.
@@ -565,11 +570,19 @@ impl Ui {
         let Some(hwnd) = win::hwnd_of(rings.window()) else {
             return Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.place_rings()));
         };
+        if !taskbar::exists(hwnd) {
+            // The taskbar was closed and took the window along.
+            return self.replace_rings_soon();
+        }
         let settings = self.settings.borrow().taskbar.clone();
         let Some(bar) = taskbar::visible() else {
             self.hide_hint();
             return taskbar::hide(hwnd);
         };
+        if self.rings_bar.replace(Some(bar.id())).is_some_and(|id| id != bar.id()) {
+            // The old window may have been left in the layer of a lifted taskbar.
+            return self.replace_rings_soon();
+        }
         rings.set_vertical(bar.vertical);
         rings.set_small(bar.small);
         let (full, short) = (rings.get_full_length() as f64, rings.get_short_length() as f64);
@@ -581,6 +594,24 @@ impl Ui {
         rings.set_names(names);
         bar.show(hwnd, start, if names { full } else { short });
         set_scale(rings.window(), bar.factor);
+    }
+
+    /// Not at once, because the caller still uses the window.
+    fn replace_rings_soon(&self) {
+        if !self.rings_outdated.replace(true) {
+            Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.replace_rings()));
+        }
+    }
+
+    fn replace_rings(&self) {
+        self.hide_hint();
+        let window = self.rings.borrow_mut().take();
+        if let Some(window) = window {
+            let _ = window.hide();
+        }
+        self.rings_bar.set(None);
+        self.rings_outdated.set(false);
+        self.show_rings();
     }
 
     fn on_ring_hovered(&self, id: &str, on: bool, center: f64) {
