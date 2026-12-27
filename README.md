@@ -9,6 +9,16 @@ taskbar, an always-on-top overlay, tray icon and threshold alerts.
 the tools already write on your machine; secrets are encrypted with Windows DPAPI;
 nothing is uploaded anywhere.
 
+## Download
+
+Get the installer from the
+[latest release](https://github.com/prajwalpatil2204/AIUsageMonitor/releases/latest)
+and run it. It works on 64-bit Windows 10 and 11, installs for the current user and
+needs no administrator rights.
+
+The installer is not signed, so Windows may say "Windows protected your PC". Choose
+**More info**, then **Run anyway**. The release page lists the SHA-256 of the file.
+
 ## What it does
 
 - **Quota monitoring** — provider-reported quota windows (e.g. Claude 5-hour and
@@ -95,7 +105,7 @@ Created by Prajwal Patil.
 
 ## License
 
-MIT. © 2026 Prajwal Patil.
+[MIT](LICENSE). © 2026 Prajwal Patil.
 
 The interface is made with [Slint](https://slint.dev), used under its
 royalty-free license.
