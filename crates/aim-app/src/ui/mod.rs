@@ -133,6 +133,7 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         view: RefCell::default(),
         data: RefCell::default(),
         overview: RefCell::default(),
+        update: RefCell::default(),
         loading: Cell::default(),
         reload_again: Cell::default(),
         visit: Cell::default(),
@@ -244,6 +245,8 @@ struct Ui {
     /// Data of the current page, kept to sort, search and page without a query.
     data: RefCell<Option<(PageData, MonitorStatus)>>,
     overview: RefCell<Option<QuotaOverview>>,
+    /// A newer version of the app.
+    update: RefCell<Option<String>>,
     loading: Cell<bool>,
     reload_again: Cell<bool>,
     /// Changes with every page visit, so a late answer is not shown elsewhere.
@@ -341,6 +344,7 @@ impl Ui {
             })
         });
         tray.on_toggle_autostart(|| with_ui(|ui| ui.on_change("autostart", Change::On(!win::autostart_enabled()))));
+        tray.on_get_update(|| win::open(aim_core::updates::DOWNLOAD_PAGE));
         tray.on_quit(|| {
             let _ = slint::quit_event_loop();
         });
@@ -370,10 +374,12 @@ impl Ui {
             |state| {
                 let overview = backend::get_quota_overview(state)?;
                 let today = backend::get_tokens_today(state, &overview)?;
-                Outcome::Ok((overview, today))
+                Outcome::Ok((overview, today, backend::get_update(state)?))
             },
             |ui, result| match result {
-                Ok((overview, today)) => {
+                Ok((overview, today, update)) => {
+                    *ui.update.borrow_mut() = update;
+                    ui.show_update();
                     ui.tray.set_summary(views::tray_summary(&overview).into());
                     *ui.overview.borrow_mut() = Some(overview);
                     *ui.tokens_today.borrow_mut() = today;
@@ -383,6 +389,14 @@ impl Ui {
                 Err(e) => tracing::warn!(error = %e, "limits not read"),
             },
         );
+    }
+
+    /// Shows or hides the news about a newer version in the tray and dashboard.
+    fn show_update(&self) {
+        let wanted = self.settings.borrow().check_for_updates;
+        let version: SharedString = self.update.borrow().as_deref().filter(|_| wanted).unwrap_or_default().into();
+        self.tray.set_update(version.clone());
+        self.app(|app| app.set_update(version));
     }
 
     /// Providers left out of the overlay and the rings: hidden there, or switched
@@ -770,6 +784,7 @@ impl Ui {
         app.on_navigate(|page| with_ui(|ui| ui.go_to(page)));
         app.on_collect(|| with_ui(|ui| ui.collect(None)));
         app.on_toggle_overlay(|| with_ui(|ui| ui.toggle_overlay()));
+        app.on_get_update(|| win::open(aim_core::updates::DOWNLOAD_PAGE));
         app.on_opencode_range_chosen(|i| {
             with_ui(|ui| {
                 ui.app(|app| app.set_opencode_range(i));
@@ -1036,6 +1051,7 @@ impl Ui {
             None => "Waiting for the first collection".into(),
         });
         drop((app, out));
+        self.show_update();
         self.show_collecting();
     }
 
@@ -1104,6 +1120,7 @@ impl Ui {
             "compact" | "resets" | "bars" => self.show_overlay(false),
             "overlay" | "topmost" | "anchor" | "monitor" | "opacity" | "scale" => self.show_overlay(true),
             "rings" | "ring-names" | "ring-position" => self.show_rings(),
+            "updates" => self.show_update(),
             _ if id.starts_with("show:") || id.starts_with("provider:") => {
                 self.show_overlay(false);
                 self.show_rings();

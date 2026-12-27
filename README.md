@@ -7,7 +7,8 @@ taskbar, an always-on-top overlay, tray icon and threshold alerts.
 
 **Everything runs locally.** Usage data is read from files and SQLite databases
 the tools already write on your machine; secrets are encrypted with Windows DPAPI;
-nothing is uploaded anywhere.
+nothing is uploaded anywhere. Once a day the app asks GitHub for its newest version
+number; you can turn that off in Settings.
 
 ## Download
 

@@ -34,6 +34,7 @@ pub mod scheduler;
 pub mod security;
 pub mod settings;
 pub mod types;
+pub mod updates;
 pub mod usage;
 pub mod util_time;
 
