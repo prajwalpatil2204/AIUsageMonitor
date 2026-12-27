@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
@@ -26,6 +26,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ProcessIdPropertyId,
     UnhookWinEvent, HWINEVENTHOOK,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -35,6 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// How often the buttons are read again. A new window is noticed at once.
 const READ_EVERY: Duration = Duration::from_secs(2);
+/// The same while nobody uses the PC: the buttons hardly ever change then.
+const READ_EVERY_IDLE: Duration = Duration::from_secs(10);
 /// Below this height, in logical pixels, only a small ring and one line fit.
 const SMALL: f64 = 38.0;
 /// Empty space around the rings, in logical pixels.
@@ -124,6 +127,8 @@ impl Room {
 /// because Windows has to ask the taskbar for them.
 static ROOM: Mutex<Option<Room>> = Mutex::new(None);
 static WATCHING: AtomicBool = AtomicBool::new(false);
+/// Set to read the buttons without waiting.
+static ASKED: AtomicBool = AtomicBool::new(false);
 static READER: OnceLock<Thread> = OnceLock::new();
 static CHANGED: OnceLock<fn()> = OnceLock::new();
 
@@ -142,6 +147,7 @@ pub fn watch(on: bool, changed: fn()) {
 }
 
 fn read_again() {
+    ASKED.store(true, Ordering::Relaxed);
     if let Some(reader) = READER.get() {
         reader.unpark();
     }
@@ -166,16 +172,30 @@ fn read_buttons() {
             std::thread::park();
             continue;
         }
+        ASKED.store(false, Ordering::Relaxed);
+        let (read_at, input) = (Instant::now(), last_input());
         if let Some(room) = unsafe { read_room(automation.as_ref().ok()) } {
             let before = ROOM.lock().unwrap_or_else(PoisonError::into_inner).replace(room);
             if before != Some(room) {
                 notify();
             }
         }
-        std::thread::park_timeout(READ_EVERY);
+        loop {
+            std::thread::park_timeout(READ_EVERY);
+            let idle = last_input() == input && read_at.elapsed() < READ_EVERY_IDLE;
+            if ASKED.load(Ordering::Relaxed) || !idle {
+                break;
+            }
+        }
     }
 }
 
+/// When the keyboard or mouse was last used, in Windows' own milliseconds.
+fn last_input() -> u32 {
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let _ = unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
+}
 unsafe fn read_room(automation: Option<&IUIAutomation>) -> Option<Room> {
     let bar = find_taskbar()?;
     let area = rect_of(bar)?;
