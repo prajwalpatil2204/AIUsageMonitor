@@ -15,6 +15,10 @@
 //! 3. Stale readings are flagged, and windows whose reset time has passed are
 //!    reported as reset instead of showing a stale number.
 
+mod forecast;
+
+pub use forecast::{add_forecasts, Forecast};
+
 use crate::db::repo::queries::{usage_totals, UsageFilter};
 use crate::db::Database;
 use crate::error::Result;
@@ -41,6 +45,8 @@ pub struct EvaluatedQuota {
     pub most_restrictive: bool,
     /// Rank used to sort windows inside a provider block (lower = first).
     pub sort_rank: i32,
+    /// Our own estimate from the recent pace, filled in by [`add_forecasts`].
+    pub forecast: Option<Forecast>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +156,7 @@ pub fn evaluate_record(q: QuotaRecord, now: DateTime<Utc>, stale_after_secs: i64
         collection_age_secs,
         most_restrictive: false,
         sort_rank,
+        forecast: None,
     }
 }
 

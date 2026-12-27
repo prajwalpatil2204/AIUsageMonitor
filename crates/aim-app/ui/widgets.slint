@@ -343,7 +343,13 @@ component QuotaLine inherits VerticalLayout {
             vertical-alignment: center;
         }
         if root.known && !root.compact: Text { text: "· " + root.quota.left; color: Theme.subtle; font-size: 12px; vertical-alignment: center; }
-        if root.known && root.compact && root.resets && root.quota.resets-in != "": Text {
+        if root.compact && root.quota.run-out != "": Text {
+            text: "· " + root.quota.run-out;
+            color: Theme.tone(Tone.warn);
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        if root.known && root.compact && root.resets && root.quota.resets-in != "" && root.quota.run-out == "": Text {
             text: "· " + root.quota.resets-in;
             color: Theme.subtle;
             font-size: 11px;
@@ -359,6 +365,11 @@ component QuotaLine inherits VerticalLayout {
         }
         Label { text: root.quota.source; font-size: 11px; color: Theme.muted; horizontal-stretch: 1; }
         if root.resets: Text { text: root.quota.resets; font-size: 11px; color: Theme.muted; }
+    }
+    if !root.compact && root.quota.forecast != "": Paragraph {
+        text: root.quota.forecast;
+        font-size: 11px;
+        color: root.quota.run-out != "" ? Theme.tone(Tone.warn) : Theme.subtle;
     }
     if !root.compact && root.quota.detail != "": Paragraph { text: root.quota.detail; font-size: 11px; color: Theme.subtle; }
     if !root.compact && root.quota.stale: Paragraph {
