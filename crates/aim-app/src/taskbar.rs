@@ -96,12 +96,19 @@ impl Room {
     /// Start of the rings, and whether the names fit next to them. `full` is the
     /// length with names, if they are wanted. None when the taskbar is full.
     fn place(&self, full: Option<i32>, short: i32, margin: i32, wanted: TaskbarPosition) -> Option<(i32, bool)> {
-        let gaps = match wanted {
-            TaskbarPosition::Auto => [self.outer, self.clock],
-            TaskbarPosition::NearClock => [self.clock, self.outer],
-        };
-        let find = |length: i32| gaps.iter().find_map(|g| g.place(length, margin));
-        full.and_then(find).map(|at| (at, true)).or_else(|| find(short).map(|at| (at, false)))
+        let with_names = |gap: Gap| full.and_then(|full| gap.place(full, margin)).map(|at| (at, true));
+        let without = |gap: Gap| gap.place(short, margin).map(|at| (at, false));
+        let (outer, clock) = (self.outer, self.clock);
+        match wanted {
+            // Names matter more than the place.
+            TaskbarPosition::Auto => {
+                with_names(outer).or_else(|| with_names(clock)).or_else(|| without(outer)).or_else(|| without(clock))
+            }
+            // The place matters more than the names.
+            TaskbarPosition::NearClock => {
+                with_names(clock).or_else(|| without(clock)).or_else(|| with_names(outer)).or_else(|| without(outer))
+            }
+        }
     }
 }
 
@@ -390,7 +397,9 @@ mod tests {
     fn centered_icons_leave_the_left_end_free() {
         let room = Room::new(BAR, TRAY, &[(822, 877), (878, 1098), (1561, 1601)]);
         assert_eq!(room.place(Some(450), 160, 10, Auto), Some((10, true)));
-        assert_eq!(room.place(Some(450), 160, 10, NearClock), Some((1100, true)));
+        assert_eq!(room.place(Some(440), 160, 10, NearClock), Some((1110, true)));
+        // The chosen place is kept, also when the names do not fit there.
+        assert_eq!(room.place(Some(450), 160, 10, NearClock), Some((1390, false)));
         // The weather button of Windows 11 takes the left end.
         let room = Room::new(BAR, TRAY, &[(10, 180), (822, 1098)]);
         assert_eq!(room.place(Some(440), 160, 10, Auto), Some((1110, true)));
