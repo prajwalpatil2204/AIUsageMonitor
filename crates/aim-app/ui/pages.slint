@@ -102,7 +102,7 @@ export component DashboardPage inherits VerticalLayout {
         Card {
             horizontal-stretch: 2;
             Heading { title: "Token usage, last 14 days"; subtitle: "Input, output and cache tokens from every connected tool."; }
-            if root.view.usage.count == 0: Empty { title: "No usage recorded yet"; }
+            if root.view.usage.count == 0: Empty { title: "No usage in the last 14 days"; }
             if root.view.usage.count > 0: LineChart { chart: root.view.usage; }
         }
         Card {
@@ -258,7 +258,7 @@ export component ProviderPage inherits VerticalLayout {
         Card {
             horizontal-stretch: 2;
             Heading { title: "Token usage, 30 days"; }
-            if root.view.usage.count == 0: Empty { title: "No usage recorded for this provider yet"; }
+            if root.view.usage.count == 0: Empty { title: "No usage in the last 30 days"; }
             if root.view.usage.count > 0: LineChart { chart: root.view.usage; }
         }
         Card {
@@ -269,7 +269,7 @@ export component ProviderPage inherits VerticalLayout {
     }
     Card {
         Heading { title: "Models used, 30 days"; subtitle: "Each model has its own token and cost totals."; }
-        if root.view.models.length == 0: Empty { title: "No models recorded yet"; }
+        if root.view.models.length == 0: Empty { title: "No models used in the last 30 days"; }
         Items { items: root.view.models; }
     }
     if root.view.configurable: Card {

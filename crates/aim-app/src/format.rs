@@ -253,8 +253,12 @@ pub fn cost(reported: f64, estimated: f64, requests: i64, unpriced: i64, show_es
 }
 
 /// "Last read 4 min ago". For integrations that never delivered data it says
-/// "Last checked", which does not imply a successful read.
+/// "Last checked", which does not imply a successful read. A provider that is
+/// switched off is not looked at at all.
 pub fn activity(state: IntegrationState, success: Option<&str>, attempt: Option<&str>, now: DateTime<Utc>) -> String {
+    if state == IntegrationState::Disabled {
+        return "Not checked while switched off".into();
+    }
     if is_unconfigured(state) {
         return match attempt.or(success) {
             Some(ts) => format!("Last checked {}", relative(Some(ts), now)),
@@ -360,5 +364,6 @@ mod tests {
         assert_eq!(activity(IntegrationState::Active, ts, ts, now()), "Last read 4 min ago");
         assert_eq!(activity(IntegrationState::NotDetected, None, ts, now()), "Last checked 4 min ago");
         assert_eq!(activity(IntegrationState::Error, None, ts, now()), "Not read yet");
+        assert_eq!(activity(IntegrationState::Disabled, ts, ts, now()), "Not checked while switched off");
     }
 }

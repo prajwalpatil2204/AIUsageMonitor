@@ -562,7 +562,9 @@ pub fn provider(d: &ProviderDetail, snippet: &str, ctx: Context) -> ProviderView
     if !unconfigured {
         facts.push(fact("Last successful read", f::relative(info.last_success_at.as_deref(), ctx.now)));
     }
-    facts.push(fact("Last checked", f::relative(info.last_attempt_at.as_deref(), ctx.now)));
+    if info.state != IntegrationState::Disabled {
+        facts.push(fact("Last checked", f::relative(info.last_attempt_at.as_deref(), ctx.now)));
+    }
 
     let block = ProviderQuotaBlock {
         provider_id: info.provider_id.clone(),

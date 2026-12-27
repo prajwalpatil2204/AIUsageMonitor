@@ -475,11 +475,6 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
     let mut seen_providers: Vec<String> = result.usage.iter().map(|u| u.provider_id.as_str().to_string()).collect();
     seen_providers.sort();
     seen_providers.dedup();
-    result.account_label = if seen_providers.is_empty() {
-        None
-    } else {
-        Some(format!("{} provider(s) used", seen_providers.len()))
-    };
 
     // OpenCode never says how much free usage is left, only that the limit was
     // hit and when it lifts. Limits of Anthropic/OpenAI/etc. come from those

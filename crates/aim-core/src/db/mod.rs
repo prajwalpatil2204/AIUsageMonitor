@@ -22,9 +22,10 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (3, "overlay_compact", include_str!("migrations/0003_overlay_compact.sql")),
     (4, "via_tool", include_str!("migrations/0004_via_tool.sql")),
     (5, "cleanup", include_str!("migrations/0005_cleanup.sql")),
+    (6, "opencode_account", include_str!("migrations/0006_opencode_account.sql")),
 ];
 
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 /// Tables every backup of this app has, whatever its version.
 const REQUIRED_TABLES: [&str; 4] = ["schema_migrations", "usage_records", "quota_snapshots", "application_settings"];
@@ -386,7 +387,9 @@ mod tests {
                      ('codex:s:1', 'codex-cli', 'openai', 'gpt-5', 'm', '2026-12-25T03:00:00Z', 5, 0, '');
                  INSERT INTO sync_history(provider_id, started_at, ok, records_added) VALUES
                      ('a', '', 1, 0), ('a', '', 1, 2), ('a', '', 0, 0);
-                 DELETE FROM schema_migrations WHERE version = 5;",
+                 INSERT INTO integration_configurations(provider_id, account_label, updated_at) VALUES
+                     ('opencode', '1 provider(s) used', ''), ('anthropic', 'p***@example.com', '');
+                 DELETE FROM schema_migrations WHERE version >= 5;",
             )
             .unwrap();
         db.migrate().unwrap();
@@ -402,5 +405,10 @@ mod tests {
         assert_eq!(rows, expected.map(|(key, tokens)| (key.to_string(), tokens)));
         let runs: i64 = db.connection().query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0)).unwrap();
         assert_eq!(runs, 2, "the empty run is gone");
+        let labelled: String = db
+            .connection()
+            .query_row("SELECT group_concat(provider_id) FROM integration_configurations WHERE account_label IS NOT NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(labelled, "anthropic", "a number of providers is not an account");
     }
 }

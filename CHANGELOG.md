@@ -2,6 +2,15 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.1.2] — 2026-12-27
+
+### Fixed
+
+- A provider that was not used lately says "No usage in the last 30 days"
+  instead of claiming that nothing was ever recorded.
+- The OpenCode details no longer show a wrong number of providers as the account.
+- Providers that are switched off no longer say "Last checked just now".
+
 ## [1.1.1] — 2026-12-27
 
 ### Fixed
