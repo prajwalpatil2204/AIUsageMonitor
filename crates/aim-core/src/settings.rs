@@ -52,7 +52,7 @@ impl Default for OverlaySettings {
     fn default() -> Self {
         OverlaySettings {
             enabled: true,
-            compact: false,
+            compact: true,
             always_on_top: true,
             anchor: OverlayAnchor::BottomRight,
             monitor: MonitorPreference::Primary,
