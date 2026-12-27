@@ -6,8 +6,9 @@ All notable changes to AI Usage Monitor are documented here.
 
 ### Fixed
 
-- The rings stay visible while the Start menu or the search is open. Windows
-  lifts the taskbar above other apps for that, which covered the rings.
+- The rings stay visible while the Start menu, the search, the quick settings or
+  the task view is open. Windows lifts the taskbar above other apps for that,
+  which covered the rings.
 
 ### Changed
 

@@ -30,8 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND, GWLP_HWNDPARENT, GWL_EXSTYLE,
-    GW_HWNDNEXT, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    WINEVENT_OUTOFCONTEXT, WS_EX_TOPMOST,
+    GW_HWNDNEXT, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WINEVENT_OUTOFCONTEXT, WS_EX_TOPMOST,
 };
 
 /// How often the buttons are read again. A new window is noticed at once.
@@ -298,16 +297,15 @@ impl Taskbar {
         };
         win::style_panel(hwnd);
         unsafe {
-            // A window always stays above its owner.
-            let linked = LINKED.get() == Some((hwnd, self.hwnd));
-            if !IsWindowVisible(hwnd).as_bool() || !(linked || is_above(hwnd, self.hwnd)) {
+            // The task view puts the taskbar above the rings, even though it owns
+            // them. The order cannot be read while the taskbar is lifted: then
+            // this moves the rings to the top at every check.
+            let in_place = rect_of(hwnd) == Some(target) && IsWindowVisible(hwnd).as_bool();
+            if !in_place || !is_above(hwnd, self.hwnd) {
                 move_to(hwnd, target);
-            } else if rect_of(hwnd) != Some(target) {
-                let (w, h) = (target.right - target.left, target.bottom - target.top);
-                let _ = SetWindowPos(hwnd, None, target.left, target.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
             }
-            // A lifted taskbar is in another layer, and never below the rings.
-            if !linked && is_above(hwnd, self.hwnd) {
+            // Only found below the rings while it is not lifted.
+            if LINKED.get() != Some((hwnd, self.hwnd)) && is_above(hwnd, self.hwnd) {
                 self.link(hwnd);
             }
         }
