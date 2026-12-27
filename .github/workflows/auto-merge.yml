@@ -1,0 +1,24 @@
+name: Merge dependency updates
+
+# Only switches on GitHub's auto-merge. The rules of the main branch make it wait
+# until the "build" job, which also runs the tests, has passed. When that job
+# fails, the pull request stays open.
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    # Slint draws every window, and no test looks at them: check those by hand.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.repository == 'prajwalpatil2204/AIUsageMonitor'
+      && !contains(github.head_ref, 'slint')
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr merge --auto --merge "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

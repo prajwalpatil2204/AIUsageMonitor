@@ -1,0 +1,33 @@
+# Weekly updates. auto-merge.yml merges them once the tests and the build pass.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # A release that was broken or tampered with is usually noticed within days.
+    # Security updates do not wait.
+    cooldown:
+      default-days: 7
+    groups:
+      # These have to change together, and are merged by hand: the tests do not
+      # look at the windows.
+      slint:
+        patterns: ["slint", "slint-*"]
+      # Larger updates come one by one, so one that fails does not hold up the rest.
+      patches:
+        patterns: ["*"]
+        exclude-patterns: ["slint", "slint-*"]
+        update-types: [patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
