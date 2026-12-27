@@ -290,7 +290,7 @@ impl<'a> Engine<'a> {
             repo::save_cursor(self.db, cursor)?;
         }
 
-        let state = result.state.unwrap_or(if result.error.is_some() {
+        let mut state = result.state.unwrap_or(if result.error.is_some() {
             IntegrationState::Error
         } else if !result.detected {
             IntegrationState::NotDetected
@@ -299,6 +299,36 @@ impl<'a> Engine<'a> {
         } else {
             IntegrationState::Active
         });
+
+        // Collectors report Idle whenever a pass finds no NEW records. For
+        // local-history integrations that already tracked requests, keep the
+        // integration Active and show the all-time total in the message.
+        if result.detected && result.error.is_none() && adapter.capabilities().local_usage_records {
+            let tool_id = adapter.tool_id();
+            let total: i64 = self
+                .db
+                .connection()
+                .query_row("SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1", [tool_id], |r| r.get(0))
+                .unwrap_or(0);
+            let since = (chrono::Utc::now() - chrono::Duration::hours(24))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let recent: i64 = self
+                .db
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1 AND ts >= ?2",
+                    rusqlite::params![tool_id, since],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if state == IntegrationState::Idle && recent > 0 {
+                state = IntegrationState::Active;
+            }
+            if total > 0 {
+                let base = result.message.take().unwrap_or_default();
+                result.message = Some(format!("{base} · {total} request(s) tracked in total"));
+            }
+        }
 
         repo::update_integration_state(
             self.db,
@@ -365,6 +395,7 @@ impl<'a> Engine<'a> {
     /// Writes one collection result into the database (transaction-safe).
     pub fn persist(&self, result: &mut CollectionResult) -> Result<PersistOutcome> {
         let mut outcome = PersistOutcome::default();
+        let tx = self.db.connection().unchecked_transaction()?;
         repo::ensure_provider(self.db, &result.provider_id, &result.display_name, "subscription")?;
         repo::ensure_tool(self.db, &result.tool_id, &result.display_name)?;
         for model in &result.models {
@@ -403,6 +434,7 @@ impl<'a> Engine<'a> {
                 outcome.resets.push(r);
             }
         }
+        tx.commit()?;
         Ok(outcome)
     }
 
@@ -592,6 +624,49 @@ mod tests {
         let codex = overview.providers.iter().find(|p| p.provider_id == "openai-codex").unwrap();
         assert!(codex.has_provider_reported_data);
         assert_eq!(codex.tightest_remaining_percent, Some(9.0));
+    }
+
+    #[test]
+    fn second_pass_with_nothing_new_reports_active_with_tracked_total() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let proj = home.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        let ts = (chrono::Utc::now() - chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let line = format!(
+            "{{\"type\":\"assistant\",\"sessionId\":\"s1\",\"requestId\":\"r1\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-opus-4-5\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":10}}}}}}\n"
+        );
+        std::fs::write(proj.join("s.jsonl"), line).unwrap();
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let engine = engine_fixture(&db, env, &http, &secrets);
+        engine.ensure_reference_data().unwrap();
+
+        let first = engine.collect_all("manual").unwrap();
+        let first_claude = first.providers.iter().find(|p| p.provider_id == "anthropic").unwrap();
+        assert_eq!(first_claude.state, IntegrationState::Active);
+        assert_eq!(first_claude.usage_added, 1);
+
+        let second = engine.collect_all("manual").unwrap();
+        let second_claude = second.providers.iter().find(|p| p.provider_id == "anthropic").unwrap();
+        assert_eq!(second_claude.usage_added, 0, "second pass finds nothing new");
+        assert_eq!(
+            second_claude.state,
+            IntegrationState::Active,
+            "recent tracked usage keeps an integration active across idle passes"
+        );
+        let msg = second_claude.message.as_deref().unwrap_or_default();
+        assert!(msg.contains("1 request(s) tracked in total"), "message was: {msg}");
+        let stored = repo::queries::list_integrations(&db)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.provider_id == "anthropic")
+            .unwrap();
+        assert_eq!(stored.state, "active");
+        assert!(stored.message.unwrap_or_default().contains("1 request(s) tracked in total"));
     }
 
     #[test]

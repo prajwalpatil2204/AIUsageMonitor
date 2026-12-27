@@ -2,6 +2,24 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.0.7] — 2026-12-27
+
+### Fixed
+
+- OpenCode usage is tracked again: messages from current OpenCode versions
+  were ignored. Token counts are corrected, and requests OpenCode makes through
+  Claude Code are counted once, under Claude Code.
+- Codex sessions stored as compressed files (`.jsonl.zst`) are now read,
+  including the plan and usage limits Codex records.
+- Integrations show as active when used in the last 24 hours, along with the
+  total number of tracked requests.
+- The Claude Code status-line bridge snippet now writes the file the app
+  actually reads.
+- The overlay's title bar no longer gets cut off in compact mode, and saved
+  overlay settings switch once to compact.
+- The Show/Hide overlay button now matches the real state, and Diagnostics
+  shows the correct version.
+
 ## [1.0.0] — 2026-12-25
 
 ### Added

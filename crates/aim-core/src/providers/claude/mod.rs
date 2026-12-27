@@ -34,6 +34,8 @@ use std::path::Path;
 pub const PROVIDER_ID: &str = ProviderId::CLAUDE;
 pub const TOOL_ID: &str = ToolId::CLAUDE_CODE;
 pub const DISPLAY_NAME: &str = "Claude Code";
+/// File the status-line bridge writes inside the bridge directory.
+pub const STATUSLINE_BRIDGE_FILE: &str = "claude-statusline.json";
 
 #[derive(Default)]
 pub struct ClaudeAdapter;
@@ -335,11 +337,11 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
 
     sources.push(projects_dir.display().to_string());
     sources.push(state_file.display().to_string());
-    sources.push(bridge_dir.join("claude-statusline.json").display().to_string());
+    sources.push(bridge_dir.join(STATUSLINE_BRIDGE_FILE).display().to_string());
 
     let projects_exist = projects_dir.is_dir();
     let state_exists = state_file.is_file();
-    let bridge_file = bridge_dir.join("claude-statusline.json");
+    let bridge_file = bridge_dir.join(STATUSLINE_BRIDGE_FILE);
     let bridge_exists = bridge_file.is_file();
 
     if !projects_exist && !state_exists && !bridge_exists {
@@ -559,10 +561,20 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
 
 /// The snippet users can paste into their Claude Code settings to enable the
 /// status-line bridge. Shown in the UI; **never installed automatically**.
+///
+/// Claude Code on Windows runs status-line commands through Git Bash, so the
+/// command uses forward slashes and creates the bridge directory first.
 pub fn statusline_bridge_snippet(bridge_path: &Path) -> String {
+    // Normalise first: `Path::parent` does not split on backslashes on Unix.
+    let full = bridge_path.display().to_string().replace('\\', "/");
+    let dir = match full.rfind('/') {
+        Some(idx) if idx > 0 => &full[..idx],
+        _ => ".",
+    };
+    let command = format!("mkdir -p '{dir}' && cat > '{full}' && echo AI Usage Monitor");
+    let quoted = serde_json::to_string(&command).unwrap_or_else(|_| "\"\"".to_string());
     format!(
-        "{{\n  \"statusLine\": {{\n    \"type\": \"command\",\n    \"command\": \"cat > '{}' && echo AI Usage Monitor\",\n    \"padding\": 0\n  }}\n}}",
-        bridge_path.display().to_string().replace('\\', "\\\\")
+        "{{\n  \"statusLine\": {{\n    \"type\": \"command\",\n    \"command\": {quoted},\n    \"padding\": 0\n  }}\n}}"
     )
 }
 
@@ -729,7 +741,7 @@ mod tests {
         let bridge = env.claude_bridge_dir();
         std::fs::create_dir_all(&bridge).unwrap();
         std::fs::write(
-            bridge.join("claude-statusline.json"),
+            bridge.join(STATUSLINE_BRIDGE_FILE),
             r#"{"plan":"max","rate_limits":{"five_hour":{"used_percentage":42,"resets_at":"2026-12-25T14:50:00Z"},"seven_day":{"used_percentage":9,"resets_at":"2026-12-30T21:30:00Z"}}}"#,
         )
         .unwrap();
@@ -743,6 +755,19 @@ mod tests {
         assert_eq!(out.quotas.len(), 2);
         assert!(out.quotas.iter().all(|q| q.source == QuotaSource::ProviderReported));
         assert!(out.quotas.iter().any(|q| q.used_percent == Some(42.0)));
+    }
+
+    #[test]
+    fn statusline_snippet_is_valid_json_with_forward_slashes_and_mkdir() {
+        let bridge = format!(r"C:\Users\dev\AppData\Roaming\AI Usage Monitor\bridge\{STATUSLINE_BRIDGE_FILE}");
+        let snippet = statusline_bridge_snippet(Path::new(&bridge));
+        let v: Value = serde_json::from_str(&snippet).expect("snippet must be valid JSON");
+        let cmd = v["statusLine"]["command"].as_str().unwrap();
+        assert_eq!(v["statusLine"]["type"], "command");
+        assert!(cmd.contains("mkdir -p 'C:/Users/dev/AppData/Roaming/AI Usage Monitor/bridge'"), "command was: {cmd}");
+        assert!(cmd.contains(&format!("cat > 'C:/Users/dev/AppData/Roaming/AI Usage Monitor/bridge/{STATUSLINE_BRIDGE_FILE}'")), "command was: {cmd}");
+        assert!(cmd.contains("&& echo AI Usage Monitor"));
+        assert!(!cmd.contains('\\'), "Windows paths must use forward slashes for Git Bash");
     }
 
     #[test]

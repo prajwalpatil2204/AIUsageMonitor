@@ -267,9 +267,14 @@ pub fn get_provider_detail(
         .ok_or_else(|| format!("unknown provider: {provider_id}"))?;
     let info = provider_info(&state, &db, &row);
 
+    // Local-history integrations may record usage under a provider id that
+    // differs from the integration id (e.g. Codex stores usage as "openai"
+    // with tool_id "codex-cli"), so they are scoped by tool_id instead.
+    let local_records = info.capabilities.local_usage_records && !info.capabilities.requires_network;
     let filter = UsageFilter {
         from: Some(days_ago(days)),
-        provider_id: Some(provider_id.clone()),
+        provider_id: if local_records { None } else { Some(provider_id.clone()) },
+        tool_id: if local_records { Some(info.tool_id.clone()) } else { None },
         ..Default::default()
     };
     let usage = map_err(queries::usage_totals(&db, &filter))?;
@@ -278,7 +283,7 @@ pub fn get_provider_detail(
     let sessions = map_err(queries::list_sessions(&db, Some(&info.tool_id), 50))?;
     let sessions: Vec<SessionRow> = sessions
         .into_iter()
-        .filter(|s| s.provider_id == provider_id || info.tool_id == "opencode")
+        .filter(|s| local_records || s.provider_id == provider_id || info.tool_id == "opencode")
         .collect();
 
     let settings = AppSettings::load(&db);
@@ -474,7 +479,10 @@ pub fn get_autostart(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
 
 #[tauri::command]
 pub fn get_claude_bridge_snippet(state: State<'_, Arc<AppState>>) -> CmdResult<String> {
-    let bridge_path = state.env.claude_bridge_dir().join("statusline.json");
+    let bridge_path = state
+        .env
+        .claude_bridge_dir()
+        .join(aim_core::providers::claude::STATUSLINE_BRIDGE_FILE);
     Ok(aim_core::providers::claude::statusline_bridge_snippet(&bridge_path))
 }
 

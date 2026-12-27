@@ -43,7 +43,13 @@ export default function App() {
   useTheme(settings?.theme ?? "system");
 
   useEffect(() => {
-    api.settings().then(setSettings).catch(() => setSettings(null));
+    api
+      .settings()
+      .then((loaded) => {
+        setSettings(loaded);
+        setOverlayVisible(loaded.overlay.enabled);
+      })
+      .catch(() => setSettings(null));
   }, [page]);
 
   // Keep the URL in sync so the tray/overlay can deep-link to a page.
@@ -89,9 +95,14 @@ export default function App() {
   }, [status]);
 
   const toggleOverlay = useCallback(async () => {
-    const next = !overlayVisible;
+    const previous = overlayVisible;
+    const next = !previous;
     setOverlayVisible(next);
-    await api.setOverlayVisible(next);
+    try {
+      await api.setOverlayVisible(next);
+    } catch {
+      setOverlayVisible(previous);
+    }
   }, [overlayVisible]);
 
   if (isOverlay) {

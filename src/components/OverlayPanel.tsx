@@ -63,7 +63,7 @@ export function OverlayPanel() {
   return (
     <div className="h-full w-full flex items-end justify-end p-2 select-none">
       <div
-        className={classNames("w-full rounded-2xl overflow-hidden animate-in")}
+        className={classNames("w-full rounded-2xl overflow-hidden animate-in flex flex-col max-h-full")}
         style={{
           background: "color-mix(in srgb, var(--surface-raised) 94%, transparent)",
           border: "1px solid var(--border-strong)",
@@ -74,7 +74,7 @@ export function OverlayPanel() {
       >
         {/* title bar / drag region */}
         <div
-          className="flex items-center justify-between px-3 py-2"
+          className="flex items-center justify-between px-3 py-2 shrink-0"
           data-tauri-drag-region
           style={{
             borderBottom: "1px solid var(--border)",
@@ -136,7 +136,7 @@ export function OverlayPanel() {
           </div>
         </div>
 
-        <div className={classNames("overflow-y-auto", compact ? "px-2.5 py-1.5 max-h-[240px]" : "px-3 py-2 max-h-[420px]")}>
+        <div className={classNames("flex-1 min-h-0 overflow-y-auto", compact ? "px-2.5 py-1.5" : "px-3 py-2")}>
           {blocks.length === 0 ? (
             <p className="text-[11px] text-muted py-3 px-1 leading-relaxed">
               No providers are being displayed. Enable an integration in the dashboard, or change which providers
@@ -162,7 +162,7 @@ export function OverlayPanel() {
 
         {!compact && (
           <div
-            className="px-3 py-1.5 text-[10px] text-subtle flex items-center justify-between gap-2"
+            className="px-3 py-1.5 text-[10px] text-subtle flex items-center justify-between gap-2 shrink-0"
             style={{ borderTop: "1px solid var(--border)" }}
           >
             <span>

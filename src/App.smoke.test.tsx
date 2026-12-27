@@ -1,6 +1,16 @@
-import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
+import { api } from "./services/ipc";
+
+// Preview mode has no Tauri window; the title-bar controls only need stubs.
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: vi.fn(),
+    toggleMaximize: vi.fn(),
+    close: vi.fn(),
+  }),
+}));
 
 /**
  * Smoke test for the whole app in preview mode (no Tauri bridge): the default
@@ -29,6 +39,32 @@ describe("App preview-mode smoke", () => {
       unmount();
     } finally {
       window.location.hash = "";
+    }
+  });
+
+  it("reflects the saved overlay visibility and restores it when a toggle fails", async () => {
+    window.location.hash = "";
+    const saved = await api.settings();
+    const settingsSpy = vi.spyOn(api, "settings").mockResolvedValue({
+      ...saved,
+      overlay: { ...saved.overlay, enabled: false },
+    });
+    const setVisibleSpy = vi.spyOn(api, "setOverlayVisible").mockRejectedValueOnce(new Error("ipc unavailable"));
+    try {
+      render(<App />);
+
+      // The button must start from the saved setting, not assume visible.
+      const showButton = await screen.findByRole("button", { name: /show overlay/i });
+      expect(showButton).toBeInTheDocument();
+
+      // A failed toggle must return the button to the real state.
+      fireEvent.click(showButton);
+      await waitFor(() => expect(setVisibleSpy).toHaveBeenCalledWith(true));
+      await waitFor(() => expect(screen.getByRole("button", { name: /show overlay/i })).toBeInTheDocument());
+      expect(screen.queryByRole("button", { name: /hide overlay/i })).not.toBeInTheDocument();
+    } finally {
+      settingsSpy.mockRestore();
+      setVisibleSpy.mockRestore();
     }
   });
 });

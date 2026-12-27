@@ -1,5 +1,5 @@
 ; AI Usage Monitor — NSIS installer (per-user)
-; Build:  makensis -DVERSION=1.0.0 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons> \
+; Build:  makensis -DVERSION=1.0.7 -DEXE_PATH=<abs exe> -DICON_DIR=<abs icons> \
 ;          -DOUT_DIR=<abs out> src-tauri/installer.nsi
 ; The exe path comes from the cargo xwin release build; icons/BMPs live in
 ; src-tauri/icons. If MicrosoftEdgeWebview2Setup.exe sits next to this script
@@ -9,7 +9,7 @@ Unicode true
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "1.0.6"
+  !define VERSION "1.0.7"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..${PATH_SEP}target${PATH_SEP}x86_64-pc-windows-msvc${PATH_SEP}release${PATH_SEP}ai-usage-monitor.exe"

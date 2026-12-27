@@ -19,9 +19,10 @@ use std::path::{Path, PathBuf};
 pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "init", include_str!("migrations/0001_init.sql")),
     (2, "indexes_rollups", include_str!("migrations/0002_indexes_rollups.sql")),
+    (3, "overlay_compact", include_str!("migrations/0003_overlay_compact.sql")),
 ];
 
-pub const LATEST_SCHEMA_VERSION: i64 = 2;
+pub const LATEST_SCHEMA_VERSION: i64 = 3;
 
 pub struct Database {
     conn: Connection,
@@ -299,5 +300,29 @@ mod tests {
         let db = Database::open(&db_path).unwrap();
         assert_eq!(db.get_setting("persisted").unwrap().as_deref(), Some("yes"));
         assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_3_enables_compact_overlay_and_leaves_other_settings_alone() {
+        let sql = include_str!("migrations/0003_overlay_compact.sql");
+        let db = Database::open_in_memory().unwrap();
+        db.set_setting(
+            "app.settings.v1",
+            r#"{"overlay":{"compact":false,"showResetTimes":true},"theme":"light"}"#,
+        )
+        .unwrap();
+        db.set_setting("other.key", "keep-me").unwrap();
+        db.connection().execute_batch(sql).unwrap();
+        let updated = db.get_setting("app.settings.v1").unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(v["overlay"]["compact"], serde_json::Value::Bool(true));
+        assert_eq!(v["overlay"]["showResetTimes"], serde_json::Value::Bool(true));
+        assert_eq!(v["theme"], "light");
+        assert_eq!(db.get_setting("other.key").unwrap().as_deref(), Some("keep-me"));
+
+        let invalid = Database::open_in_memory().unwrap();
+        invalid.set_setting("app.settings.v1", "{ not json").unwrap();
+        invalid.connection().execute_batch(sql).unwrap();
+        assert_eq!(invalid.get_setting("app.settings.v1").unwrap().as_deref(), Some("{ not json"));
     }
 }

@@ -375,11 +375,15 @@ pub fn rebuild_daily_rollups(db: &Database) -> Result<usize> {
 pub fn upsert_session(db: &Database, s: &UsageSession) -> Result<bool> {
     let key = session_key(s.tool_id.as_str(), &s.session_id);
     let now = now_utc();
-    let models_json = serde_json::to_string(&s.models)?;
     let existing: Option<String> = db
         .connection()
-        .query_row("SELECT id FROM usage_sessions WHERE id = ?1", [&key], |r| r.get(0))
+        .query_row("SELECT models_json FROM usage_sessions WHERE id = ?1", [&key], |r| r.get(0))
         .optional()?;
+    let merged_models = match &existing {
+        Some(existing_json) => merge_session_models(existing_json, &s.models),
+        None => s.models.clone(),
+    };
+    let models_json = serde_json::to_string(&merged_models)?;
     db.connection().execute(
         "INSERT INTO usage_sessions(id, session_id, tool_id, provider_id, project, title, started_at, last_activity_at, models_json, created_at, updated_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
@@ -755,6 +759,37 @@ mod tests {
         assert_eq!(merged, vec!["claude-opus-4".to_string(), "gpt-5".to_string()]);
         let merged = merge_session_models("not json", &["x".into()]);
         assert_eq!(merged, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn session_models_merge_across_upserts() {
+        let db = Database::open_in_memory().unwrap();
+        let first = UsageSession {
+            session_id: "s1".into(),
+            tool_id: ToolId::new("claude-code"),
+            provider_id: ProviderId::new("anthropic"),
+            project: None,
+            title: None,
+            started_at: Some("2026-12-25T10:00:00Z".into()),
+            last_activity_at: Some("2026-12-25T10:00:00Z".into()),
+            models: vec!["claude-opus-4-5".into()],
+        };
+        assert!(upsert_session(&db, &first).unwrap());
+        let second = UsageSession {
+            models: vec!["claude-sonnet-4-5".into()],
+            ..first.clone()
+        };
+        assert!(!upsert_session(&db, &second).unwrap());
+        let json: String = db
+            .connection()
+            .query_row(
+                "SELECT models_json FROM usage_sessions WHERE id = ?1",
+                [session_key("claude-code", "s1")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let models: Vec<String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(models, vec!["claude-opus-4-5".to_string(), "claude-sonnet-4-5".to_string()]);
     }
 
     #[test]

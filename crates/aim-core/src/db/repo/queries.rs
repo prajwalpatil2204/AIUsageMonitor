@@ -9,6 +9,7 @@ use crate::types::*;
 use crate::util_time::{now_utc, parse_ts};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -458,6 +459,19 @@ pub fn latest_quotas(db: &Database) -> Result<Vec<QuotaRecord>> {
     for r in rows {
         out.push(r?);
     }
+    // When a provider has at least one real provider-reported snapshot, drop
+    // any "unavailable" placeholder rows for that provider: otherwise a stale
+    // placeholder (for example from an earlier collection before the provider
+    // started reporting) would sit next to the real numbers. Providers without
+    // any reported snapshot keep their placeholder. SQL order is preserved.
+    let reported: HashSet<String> = out
+        .iter()
+        .filter(|r| r.source == QuotaSource::ProviderReported)
+        .map(|r| r.provider_id.as_str().to_string())
+        .collect();
+    out.retain(|r| {
+        !(r.source == QuotaSource::Unavailable && reported.contains(r.provider_id.as_str()))
+    });
     Ok(out)
 }
 
@@ -974,5 +988,67 @@ mod tests {
         let models = list_models(&db).unwrap();
         assert_eq!(models.len(), 4);
         assert!(models.iter().any(|m| m.model_id == "claude-opus-4-5"));
+    }
+
+    #[test]
+    fn latest_quotas_drops_unavailable_placeholder_when_provider_reports_quota() {
+        use crate::quota::{provider_reported_quota, unavailable_quota};
+        use chrono::{TimeZone, Utc};
+
+        let db = Database::open_in_memory().unwrap();
+        repo::ensure_provider(&db, "codex", "Codex", "subscription").unwrap();
+        repo::ensure_provider(&db, "claude", "Claude", "subscription").unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+
+        // Provider with real data: a provider-reported window plus a stale
+        // "unavailable" placeholder window stored by an earlier collection.
+        let reported = provider_reported_quota(
+            "codex",
+            "Codex",
+            Some("codex-cli"),
+            Some("ChatGPT Plus"),
+            "5-hour limit",
+            WindowType::FiveHour,
+            Some(300),
+            42.0,
+            None,
+            None,
+            None,
+            now,
+        );
+        repo::insert_quota_snapshot(&db, &reported).unwrap();
+        let placeholder = unavailable_quota(
+            "codex",
+            "Codex",
+            Some("codex-cli"),
+            "Session usage",
+            WindowType::Session,
+            "Codex has not written a rate-limit snapshot yet",
+            now,
+        );
+        repo::insert_quota_snapshot(&db, &placeholder).unwrap();
+        // Provider with no reported snapshot at all keeps its placeholder.
+        let other_placeholder = unavailable_quota(
+            "claude",
+            "Claude",
+            Some("claude-code"),
+            "Session usage",
+            WindowType::Session,
+            "No quota source",
+            now,
+        );
+        repo::insert_quota_snapshot(&db, &other_placeholder).unwrap();
+
+        let rows = latest_quotas(&db).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            !rows.iter().any(|r| r.provider_id.as_str() == "codex" && r.source == QuotaSource::Unavailable),
+            "the placeholder row for a provider with reported quota is dropped"
+        );
+        assert!(rows.iter().any(|r| r.provider_id.as_str() == "codex" && r.source == QuotaSource::ProviderReported));
+        assert!(rows.iter().any(|r| r.provider_id.as_str() == "claude" && r.source == QuotaSource::Unavailable));
+        // The SQL order (provider_id, label) is preserved.
+        assert_eq!(rows[0].provider_id.as_str(), "claude");
+        assert_eq!(rows[1].provider_id.as_str(), "codex");
     }
 }
