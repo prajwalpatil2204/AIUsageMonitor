@@ -534,7 +534,7 @@ pub fn latest_claude_limits(ctx: &CollectContext<'_>) -> Option<ClaudeLimitReadi
                     json_extract(data, '$.native.rateLimit.unifiedWindows')
              FROM session_message
              WHERE type = 'assistant' AND time_created >= ?1
-               AND instr(data, '"unifiedWindows"') > 0
+               AND instr(data, 'unifiedWindows') > 0
                AND json_extract(data, '$.model.providerID') = ?2
                AND json_type(data, '$.native.rateLimit.unifiedWindows') = 'object'
              ORDER BY time_created DESC LIMIT 1",

@@ -48,6 +48,16 @@ installed apps.
 GitHub Actions (`.github/workflows/build.yml`) does the same for every pull
 request and offers the exe and the installer as artifacts.
 
+## Releasing
+
+Push a tag with the version, such as `v1.2.2`. GitHub Actions then tests and
+builds that version, attests the installer and puts it in a draft release, ready
+to be published. This checks where a downloaded installer was built:
+
+```bash
+gh attestation verify AIUsageMonitor_1.2.2_x64-setup.exe -R prajwalpatil2204/AIUsageMonitor
+```
+
 ## Icons
 
 `python scripts/generate-icons.py` draws all icons in `crates/aim-app/icons`
