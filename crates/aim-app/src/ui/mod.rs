@@ -1058,6 +1058,8 @@ impl Ui {
                 ui.apply_theme();
                 ui.reload();
                 ui.reload_overlay();
+                // The backup knows nothing about the time since it was made.
+                ui.collect(None);
             },
         );
     }
