@@ -1156,14 +1156,14 @@ mod tests {
             provider_name: "Claude".into(),
             plan: None,
             account_label: None,
-            quotas: vec![with(runs_out(), ok), with(Forecast::LastsUntilReset, ok)],
+            quotas: vec![with(runs_out(), ok), evaluated(record("Weekly", Some(20.0), ok, "2026-12-27T11:00:00Z"))],
             tightest_remaining_percent: None,
             tightest_label: None,
             has_provider_reported_data: true,
             availability_note: None,
         };
         let labels: Vec<String> = hint(&block, None, now).iter().map(|l| l.label.to_string()).collect();
-        assert_eq!(labels, ["5-hour limit", "At this pace", "5-hour limit"]);
+        assert_eq!(labels, ["5-hour limit", "At this pace", "Weekly"]);
         assert!(ring(&block, 0, now).label.contains("may run out in ~1h 20m"));
     }
 
