@@ -23,11 +23,14 @@ export global App {
     in property <bool> overlay-visible;
     in property <string> monitor-text;
     in property <Tag> notice;
+    /// A newer version of the app, or empty.
+    in property <string> update;
     in property <string> version;
     in property <string> author;
     callback navigate(Page);
     callback collect();
     callback toggle-overlay();
+    callback get-update();
 
     in-out property <int> opencode-tab;
     in-out property <int> opencode-range;

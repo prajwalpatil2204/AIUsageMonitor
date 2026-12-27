@@ -112,6 +112,11 @@ export component MainWindow inherits Window {
                     padding: 20px;
                     spacing: 16px;
                     alignment: start;
+                    if App.update != "": Banner {
+                        tag: { text: "Version " + App.update + " is available. You have version " + App.version + ".", tone: Tone.info };
+                        button: "Get it";
+                        clicked => { App.get-update(); }
+                    }
                     if App.notice.text != "": Banner { tag: App.notice; }
                     if App.page == Page.dashboard: DashboardPage { }
                     if App.page == Page.providers: ProvidersPage { }
@@ -350,6 +355,8 @@ export component Tray inherits SystemTrayIcon {
     in property <bool> overlay-visible;
     in property <bool> rings-visible;
     in property <bool> autostart;
+    /// A newer version of the app, or empty.
+    in property <string> update;
     icon: @image-url("../icons/32x32.png");
     tooltip: summary;
 
@@ -360,9 +367,11 @@ export component Tray inherits SystemTrayIcon {
     callback toggle-rings();
     callback refresh();
     callback toggle-autostart();
+    callback get-update();
     callback quit();
 
     Menu {
+        if root.update != "": MenuItem { title: "Get version " + root.update; activated => { root.get-update(); } }
         MenuItem { title: "Open dashboard"; activated => { root.open(Page.dashboard); } }
         MenuItem { title: root.overlay-visible ? "Hide overlay" : "Show overlay"; activated => { root.toggle-overlay(); } }
         MenuItem { title: root.rings-visible ? "Hide taskbar rings" : "Show taskbar rings"; activated => { root.toggle-rings(); } }
