@@ -11,7 +11,10 @@ All notable changes to AI Usage Monitor are documented here.
 - "Usage remaining" is at the top of the OpenCode page.
 - Locally measured consumption says "no price" instead of $0.00 for models
   without a known price.
-- The short overlay shows how much is left, not only how much is used.
+- The short overlay shows how much is left and when it resets, and grows to fit
+  every limit instead of cutting off after the first one.
+- A jump past several alert thresholds sends one alert instead of one for each,
+  and alerts give the reset time in local time.
 
 ### Added
 

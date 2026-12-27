@@ -48,6 +48,8 @@ pub struct AppState {
     pub single_flight: Arc<SingleFlight>,
     pub monitor: Mutex<MonitorShared>,
     pub log_path: Option<PathBuf>,
+    /// Height the compact overlay needs for its content, measured by the panel.
+    pub overlay_content_height: Mutex<Option<f64>>,
 }
 
 impl AppState {
@@ -378,6 +380,51 @@ pub fn quit_app(state: &Arc<AppState>) {
     app.exit(0);
 }
 
+const OVERLAY_WIDTH: f64 = 340.0;
+const OVERLAY_HEIGHT: f64 = 360.0;
+const OVERLAY_COMPACT_HEIGHT: f64 = 150.0;
+
+/// Overlay window size in logical pixels. The compact panel is as tall as its
+/// content, up to the height of the expanded one.
+fn overlay_size(state: &AppState, overlay: &aim_core::settings::OverlaySettings) -> tauri::LogicalSize<f64> {
+    let scale = overlay.scale.clamp(0.5, 2.0);
+    let max_height = OVERLAY_HEIGHT * scale;
+    let height = if overlay.compact {
+        let measured = state.overlay_content_height.lock().ok().and_then(|h| *h);
+        measured.map(|h| h.clamp(80.0, max_height)).unwrap_or(OVERLAY_COMPACT_HEIGHT * scale)
+    } else {
+        max_height
+    };
+    tauri::LogicalSize::new(OVERLAY_WIDTH * scale, height)
+}
+
+/// Stores the height the compact panel needs and resizes the window in place:
+/// the bottom edge stays where it is, also when the user moved the overlay.
+pub fn fit_overlay_to_content(state: &Arc<AppState>, content_height: f64) {
+    if !content_height.is_finite() || content_height <= 0.0 {
+        return;
+    }
+    if let Ok(mut stored) = state.overlay_content_height.lock() {
+        *stored = Some(content_height);
+    }
+    let Some(app) = state.app_handle() else { return };
+    let Some(window) = app.get_webview_window("overlay") else { return };
+    let settings = state.settings();
+    if !settings.overlay.enabled || !settings.overlay.compact {
+        return;
+    }
+    let (Ok(position), Ok(size), Ok(factor)) = (window.outer_position(), window.inner_size(), window.scale_factor()) else {
+        return;
+    };
+    let wanted: tauri::PhysicalSize<u32> = overlay_size(state, &settings.overlay).to_physical(factor);
+    if wanted.height == size.height {
+        return;
+    }
+    let y = position.y + size.height as i32 - wanted.height as i32;
+    let _ = window.set_size(wanted);
+    let _ = window.set_position(tauri::PhysicalPosition::new(position.x, y));
+}
+
 /// Applies the overlay settings (visibility, size, position, opacity, topmost)
 /// to the overlay window. Never steals keyboard focus.
 pub fn apply_overlay_settings(state: &Arc<AppState>) {
@@ -391,9 +438,7 @@ pub fn apply_overlay_settings(state: &Arc<AppState>) {
         return;
     }
 
-    let scale = overlay.scale.clamp(0.5, 2.0);
-    let (w, h) = if overlay.compact { (340.0, 150.0) } else { (340.0, 360.0) };
-    let _ = window.set_size(tauri::LogicalSize::new(w * scale, h * scale));
+    let _ = window.set_size(overlay_size(state, overlay));
     let _ = window.set_always_on_top(overlay.always_on_top);
 
     #[cfg(windows)]
@@ -713,6 +758,7 @@ pub fn run() {
         single_flight: Arc::new(SingleFlight::new()),
         monitor: Mutex::new(MonitorShared::default()),
         log_path,
+        overlay_content_height: Mutex::new(None),
     });
 
     // Seed reference data (providers, tools, default alerts, prices).
@@ -768,6 +814,7 @@ pub fn run() {
             commands::mark_notifications_read,
             commands::set_autostart,
             commands::set_overlay_compact,
+            commands::set_overlay_content_height,
             commands::set_overlay_visible,
             commands::open_main_window,
             commands::hide_to_tray,

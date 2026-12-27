@@ -80,12 +80,34 @@ export function QuotaRow({
             <span className="text-[11px] text-subtle inline-flex items-center gap-1">
               <Clock size={11} /> Reset, no new reading
             </span>
+          ) : hasValue && compact ? (
+            <>
+              {quota.availability === "stale" && (
+                <span title="This reading is older than your freshness threshold" className="self-center text-[color:var(--color-warn-500)]">
+                  <AlertTriangle size={11} aria-label="Old reading" />
+                </span>
+              )}
+              <span
+                className={classNames(
+                  "tabular font-semibold text-[12px]",
+                  tone === "danger" && "text-[color:var(--color-danger-500)]",
+                  tone === "warn" && "text-[color:var(--color-warn-500)]",
+                )}
+                title={`${formatPercent(used, 0)} used`}
+              >
+                {formatPercent(quota.remainingPercent, 0)} left
+              </span>
+              {showResetTimes && resetText && (
+                <span className="text-[11px] text-subtle tabular" title={`Resets ${resetText}`}>
+                  · resets in {countdownTo(quota.resetsAt, now)}
+                </span>
+              )}
+            </>
           ) : hasValue ? (
             <>
               <span
                 className={classNames(
-                  "tabular font-semibold",
-                  compact ? "text-[12px]" : "text-[13px]",
+                  "tabular font-semibold text-[13px]",
                   tone === "danger" && "text-[color:var(--color-danger-500)]",
                   tone === "warn" && "text-[color:var(--color-warn-500)]",
                 )}
@@ -115,9 +137,8 @@ export function QuotaRow({
         />
       )}
 
-      {/* Without a reading the header line already says why; the short overlay
-          has no room to repeat it. */}
-      {(!compact || hasValue) && (
+      {/* The short overlay already has the reset time on the first line. */}
+      {!compact && (
       <div className="flex items-center justify-between gap-3 text-[11px] text-muted">
         <span className="inline-flex items-center gap-1.5 truncate">
           <span
@@ -221,7 +242,7 @@ export function ProviderQuotaBlockView({
             <span className="text-[11px] text-subtle truncate">{block.accountLabel}</span>
           )}
         </div>
-        {hasCurrentReading && block.tightestRemainingPercent !== null && (
+        {!compact && hasCurrentReading && block.tightestRemainingPercent !== null && (
           <span className="text-[11px] text-subtle tabular shrink-0">
             {formatPercent(block.tightestRemainingPercent, 0)} free
           </span>

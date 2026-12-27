@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { OverlayData } from "../types";
 import { api, isTauri } from "../services/ipc";
 import { useNow } from "../hooks";
@@ -16,6 +16,21 @@ export function OverlayPanel() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const now = useNow(1000);
+  const titleRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const sentHeight = useRef(0);
+
+  // The compact window is as tall as its content, so no limit is cut off.
+  useEffect(() => {
+    if (!isTauri || !data?.compact || !titleRef.current || !contentRef.current) return;
+    // 30px: outer padding (16), list padding (12) and the panel border (2).
+    const height = Math.ceil(titleRef.current.offsetHeight + contentRef.current.offsetHeight + 30);
+    if (height === sentHeight.current) return;
+    sentHeight.current = height;
+    api.setOverlayContentHeight(height).catch(() => {
+      sentHeight.current = 0;
+    });
+  }, [data]);
 
   const load = async () => {
     try {
@@ -94,6 +109,7 @@ export function OverlayPanel() {
       >
         {/* title bar / drag region */}
         <div
+          ref={titleRef}
           className="flex items-center justify-between px-3 py-2 shrink-0"
           data-tauri-drag-region
           style={{
@@ -157,6 +173,7 @@ export function OverlayPanel() {
         </div>
 
         <div className={classNames("flex-1 min-h-0 overflow-y-auto", compact ? "px-2.5 py-1.5" : "px-3 py-2")}>
+          <div ref={contentRef}>
           {blocks.length === 0 ? (
             <p className="text-[11px] text-muted py-3 px-1 leading-relaxed">
               No providers are being displayed. Enable an integration in the dashboard, or change which providers
@@ -181,6 +198,7 @@ export function OverlayPanel() {
               ))}
             </div>
           )}
+          </div>
         </div>
 
         {!compact && (

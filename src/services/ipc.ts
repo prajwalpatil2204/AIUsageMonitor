@@ -90,6 +90,7 @@ export const api = {
   markNotificationsRead: () => invoke<void>("mark_notifications_read"),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setOverlayCompact: (compact: boolean) => invoke<void>("set_overlay_compact", { compact }),
+  setOverlayContentHeight: (height: number) => invoke<void>("set_overlay_content_height", { height }),
   setOverlayVisible: (visible: boolean) => invoke<void>("set_overlay_visible", { visible }),
   openMainWindow: (page?: string) => invoke<void>("open_main_window", { page }),
   hideToTray: () => invoke<void>("hide_to_tray"),

@@ -538,54 +538,61 @@ pub fn latest_claude_limits(ctx: &CollectContext<'_>) -> Option<ClaudeLimitReadi
     })
 }
 
-/// The last time OpenCode refused a request because free usage had run out.
+/// What OpenCode recorded about running out of free usage.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FreeLimitHit {
-    pub hit_at_ms: i64,
-    pub resets_at_ms: Option<i64>,
-    /// A free request succeeded afterwards, so the limit no longer applies.
-    pub lifted: bool,
+pub struct FreeLimit {
+    /// The last time a request was refused.
+    pub last_hit_ms: i64,
+    /// Reset time while the limit is in force; `None` once it has passed or a
+    /// free request has succeeded again.
+    pub active_until_ms: Option<i64>,
 }
 
-fn latest_free_limit(path: &Path, now: DateTime<Utc>) -> Option<FreeLimitHit> {
+fn latest_free_limit(path: &Path, now: DateTime<Utc>) -> Option<FreeLimit> {
     let db = Database::open_read_only(path).ok()?;
     let conn = db.connection();
     let since = now.timestamp_millis() - FREE_LIMIT_LOOKBACK_DAYS * 86_400_000;
-    let (created_ms, hit_at_ms, retry_ms): (i64, i64, Option<i64>) = conn
+    let last_success: i64 = conn
         .query_row(
+            "SELECT COALESCE(MAX(time_created), 0) FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND json_extract(data, '$.model.providerID') = ?2
+               AND json_extract(data, '$.error') IS NULL
+               AND json_extract(data, '$.tokens.output') > 0",
+            rusqlite::params![since, PROVIDER_ID],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let mut stmt = conn
+        .prepare(
             "SELECT time_created,
                     CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
                     CAST(json_extract(data, '$.error.retryAfterMs') AS INTEGER)
              FROM session_message
              WHERE type = 'assistant' AND time_created >= ?1
                AND json_extract(data, '$.error.type') = 'provider.free-limit'
-             ORDER BY time_created DESC LIMIT 1",
-            [since],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+             ORDER BY time_created ASC",
         )
         .ok()?;
-    let lifted = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_message
-             WHERE type = 'assistant' AND time_created > ?1
-               AND json_extract(data, '$.model.providerID') = ?2
-               AND json_extract(data, '$.error') IS NULL
-               AND json_extract(data, '$.tokens.output') > 0)",
-            rusqlite::params![created_ms, PROVIDER_ID],
-            |r| r.get::<_, bool>(0),
-        )
-        .unwrap_or(false);
-    Some(FreeLimitHit { hit_at_ms, resets_at_ms: retry_ms.map(|retry| hit_at_ms + retry), lifted })
+    let hits: Vec<(i64, i64, Option<i64>)> = stmt
+        .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()?
+        .flatten()
+        .collect();
+    // Every further refusal computes the same reset time a second or so apart.
+    // The first one is used, so the window (and its alert) stays the same.
+    let active_until_ms = hits
+        .iter()
+        .filter(|(created, _, _)| *created > last_success)
+        .filter_map(|(_, hit, retry)| retry.map(|r| hit + r))
+        .find(|resets| *resets > now.timestamp_millis());
+    Some(FreeLimit { last_hit_ms: hits.last()?.1, active_until_ms })
 }
 
 /// Turns the free-limit state into a quota window: 0% left while the limit is
 /// in force, otherwise "not available" because OpenCode gives no figure.
-fn free_limit_quota(hit: Option<&FreeLimitHit>, now: DateTime<Utc>) -> QuotaRecord {
-    let active_reset = hit
-        .filter(|h| !h.lifted)
-        .and_then(|h| h.resets_at_ms)
-        .filter(|resets| *resets > now.timestamp_millis());
-    if let Some(resets_at_ms) = active_reset {
+fn free_limit_quota(limit: Option<&FreeLimit>, now: DateTime<Utc>) -> QuotaRecord {
+    if let Some(resets_at_ms) = limit.and_then(|l| l.active_until_ms) {
         // No `observed_at`: the refusal stays true until the reset time, so it
         // must not be flagged as an old reading while the limit is in force.
         return provider_reported_quota(
@@ -604,7 +611,7 @@ fn free_limit_quota(hit: Option<&FreeLimitHit>, now: DateTime<Utc>) -> QuotaReco
         );
     }
     let mut detail = "OpenCode does not report how much free usage is left, only when the limit is reached. The reset time appears here when that happens.".to_string();
-    if let Some(at) = hit.and_then(|h| ts_from_ms(h.hit_at_ms)) {
+    if let Some(at) = limit.and_then(|l| ts_from_ms(l.last_hit_ms)) {
         detail.push_str(&format!(" Last reached on {}.", at.with_timezone(&Local).format("%-d %b %Y at %H:%M")));
     }
     unavailable_quota(PROVIDER_ID, DISPLAY_NAME, Some(TOOL_ID), FREE_LIMIT_LABEL, WindowType::ProviderSpecific, &detail, now)
@@ -1095,7 +1102,15 @@ mod tests {
         let hit = now().timestamp_millis() - 45 * 60_000;
         let refused = r#"{"model":{"id":"big-pickle","providerID":"opencode"},"error":{"type":"provider.free-limit","status":429,"retryAfterMs":4213000}}"#;
         let ok = r#"{"model":{"id":"big-pickle","providerID":"opencode"},"tokens":{"input":10,"output":5}}"#;
-        make_v2_db(&db_path, &[("m0", "ses_1", hit - 1000, "", ok), ("m1", "ses_1", hit, "", refused)]);
+        // The second refusal reports a reset time that differs by a second.
+        make_v2_db(
+            &db_path,
+            &[
+                ("m0", "ses_1", hit - 1000, "", ok),
+                ("m1", "ses_1", hit, "", refused),
+                ("m1b", "ses_1", hit + 500, "", &refused.replace("4213000", "4214000")),
+            ],
+        );
 
         let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
         let settings = AppSettings::default();
@@ -1114,8 +1129,8 @@ mod tests {
         assert_eq!(evaluated.record.availability, Availability::Available);
 
         // Once the reset time has passed there is no figure to show.
-        let later = latest_free_limit(&db_path, now()).unwrap();
-        let q = free_limit_quota(Some(&later), now() + chrono::Duration::hours(1));
+        let later = now() + chrono::Duration::hours(1);
+        let q = free_limit_quota(latest_free_limit(&db_path, later).as_ref(), later);
         assert_eq!(q.source, QuotaSource::Unavailable);
         assert_eq!(q.used_percent, None);
         assert!(q.detail.unwrap().contains("Last reached on"));
@@ -1129,7 +1144,7 @@ mod tests {
             )
             .unwrap();
         let lifted = latest_free_limit(&db_path, now()).unwrap();
-        assert!(lifted.lifted);
+        assert_eq!(lifted.active_until_ms, None);
         assert_eq!(free_limit_quota(Some(&lifted), now()).source, QuotaSource::Unavailable);
     }
 

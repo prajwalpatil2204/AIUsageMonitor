@@ -627,6 +627,12 @@ pub fn set_overlay_compact(state: State<'_, Arc<AppState>>, compact: bool) -> Cm
 }
 
 #[tauri::command]
+pub fn set_overlay_content_height(state: State<'_, Arc<AppState>>, height: f64) -> CmdResult<()> {
+    crate::fit_overlay_to_content(&state, height);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn set_overlay_visible(state: State<'_, Arc<AppState>>, visible: bool) -> CmdResult<()> {
     let db = state.db.lock().map_err(|_| "database lock poisoned".to_string())?;
     let mut settings = AppSettings::load(&db);
