@@ -581,6 +581,7 @@ mod tests {
                 tokens: TokenCounts { input: 1_000_000, ..Default::default() },
                 reported_cost_usd: reported,
                 estimated_cost_usd: estimated,
+                via_tool_id: None,
                 cost_source: QuotaSource::ApiEquivalentCost,
             };
             crate::db::repo::insert_usage_record_counted(&db, &record).unwrap();

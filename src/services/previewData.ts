@@ -168,7 +168,7 @@ const quotaOverview: QuotaOverview = {
       tightestRemainingPercent: null,
       tightestLabel: null,
       hasProviderReportedData: false,
-      availabilityNote: "OpenCode records token usage per provider and model but has no subscription quota of its own.",
+      availabilityNote: null,
       quotas: [
         {
           providerId: "opencode",
@@ -177,7 +177,7 @@ const quotaOverview: QuotaOverview = {
           plan: null,
           toolId: "opencode",
           modelId: null,
-          label: "Provider usage",
+          label: "Free models",
           windowType: "provider-specific",
           windowMinutes: null,
           usedPercent: null,
@@ -188,7 +188,7 @@ const quotaOverview: QuotaOverview = {
           source: "unavailable",
           availability: "unavailable",
           freshness: "unknown",
-          detail: "OpenCode has no subscription quota (preview sample)",
+          detail: "OpenCode does not report how much free usage is left, only when the limit is reached (preview sample)",
           secondsToReset: null,
           resetCountdown: null,
           observationAgeSecs: null,
@@ -376,7 +376,7 @@ const providers: ProviderInfo[] = [
       requiresNetwork: false,
     },
     description:
-      "Reads Claude Code session transcripts for token and model usage. Quota requires the optional status-line bridge.",
+      "Reads Claude Code session transcripts for token and model usage. Limits come from OpenCode or the optional status-line bridge.",
     requiresCredentials: false,
     requiresSecret: false,
     hasSecret: false,
@@ -555,9 +555,9 @@ const opencode: OpenCodeOverview = {
     },
   ],
   series: dashboard.series14d,
-  providerQuotas: [],
-  quotaNote:
-    "OpenCode has no subscription quota of its own. Where the providers you used through OpenCode expose subscription quota, it is shown here at provider level.",
+  sharedWithClaudeCode: 0,
+  providerQuotas: quotaOverview.providers.filter((p) => p.providerId === "opencode"),
+  quotaNote: "Limits are set per provider, not per model. Only figures a provider actually reported are shown.",
   modelChangeSessions: [
     {
       sessionId: "ses_01HX",

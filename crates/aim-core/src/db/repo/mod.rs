@@ -210,8 +210,8 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
             "INSERT INTO usage_records(
                 dedupe_key, tool_id, provider_id, model_id, model_key, session_id, request_id, project, ts,
                 input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                reported_cost_usd, estimated_cost_usd, cost_source, collected_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+                reported_cost_usd, estimated_cost_usd, cost_source, collected_at, via_tool_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(dedupe_key) DO NOTHING",
             params![
                 rec.dedupe_key,
@@ -232,6 +232,7 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
                 rec.estimated_cost_usd,
                 rec.cost_source.as_str(),
                 now_utc(),
+                rec.via_tool_id.as_ref().map(|t| t.as_str()),
             ],
         )?;
         refresh_rollup_for(db, rec)?;
@@ -249,7 +250,8 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
             reasoning_tokens = MAX(reasoning_tokens, ?5),
             reported_cost_usd = COALESCE(?6, reported_cost_usd),
             estimated_cost_usd = COALESCE(?7, estimated_cost_usd),
-            collected_at = ?8
+            collected_at = ?8,
+            via_tool_id = COALESCE(?10, via_tool_id)
          WHERE dedupe_key = ?9",
         params![
             rec.tokens.input,
@@ -261,6 +263,7 @@ fn upsert_usage_record(db: &Database, rec: &UsageRecord) -> Result<bool> {
             rec.estimated_cost_usd,
             now_utc(),
             rec.dedupe_key,
+            rec.via_tool_id.as_ref().map(|t| t.as_str()),
         ],
     )?;
     let new: (i64, i64, i64, i64, i64, Option<f64>, Option<f64>) = db
@@ -783,6 +786,7 @@ mod tests {
             tokens: TokenCounts { input: 100, output: 20, cache_read: 5, cache_write: 1, reasoning: 0 },
             reported_cost_usd: None,
             estimated_cost_usd: Some(0.01),
+            via_tool_id: None,
             cost_source: QuotaSource::ApiEquivalentCost,
         }
     }

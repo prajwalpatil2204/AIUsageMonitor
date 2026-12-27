@@ -204,7 +204,9 @@ export interface OpenCodeOverview {
   models: ModelUsageRow[];
   sessions: SessionRow[];
   series: TimeSeriesPoint[];
-  providerQuotas: QuotaRecord[];
+  /** Requests in the range made through Claude Code; also listed under Claude Code. */
+  sharedWithClaudeCode: number;
+  providerQuotas: ProviderQuotaBlock[];
   quotaNote: string;
   modelChangeSessions: SessionModelHistory[];
 }

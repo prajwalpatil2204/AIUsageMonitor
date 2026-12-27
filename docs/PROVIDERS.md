@@ -12,17 +12,18 @@ directory; all paths can be overridden in Settings → Providers or via
   `cache_creation_input_tokens`; `timestamp` is the request time; `sessionId`,
   `cwd`, `version` identify session/project. Read incrementally with byte cursors.
   Requests OpenCode makes by launching Claude Code are written to these same
-  transcripts and are counted once, under Claude Code.
-- **Quota**: Claude Code does not write subscription quota to disk on its own.
-  The app generates a **statusline bridge** snippet (Settings → Providers →
-  Claude → “Set up quota reporting”) that adds a tiny script to Claude Code's
-  statusline, which writes the JSON file the app reads under its bridge
-  directory. The statusline is only rendered when Claude Code runs
-  interactively in a terminal, so the bridge does not work when Claude Code is
-  driven by OpenCode. Without the bridge file the provider is shown as
-  *“Connected — quota not available without the statusline bridge”*, with usage
-  still tracked. Emails and account ids found in transcripts are masked
-  (`u***@domain`).
+  transcripts with `entrypoint: "opencode"`. They are stored once, with
+  `tool_id = claude-code` and `via_tool_id = opencode`, and listed under both.
+- **Quota**: read from one of two places; the most recent reading wins.
+  - **OpenCode**: with each finished Claude reply OpenCode stores the limits
+    Claude returned (`data.native.rateLimit.unifiedWindows` in `opencode.db`),
+    each with the used share (`utilization`, 0 to 1) and `resetsAt`. No setup is
+    needed. Not read while the OpenCode integration is disabled.
+  - **Statusline bridge**: an optional snippet (Providers → Claude Code →
+    Details) makes Claude Code write the same figures to a file. Claude Code
+    only renders the statusline when it runs interactively in a terminal.
+  Without either, the limits are shown as not available and usage is still
+  tracked. Emails and account ids are masked (`u***@domain`).
 - **Plan**: from the bridge payload when present.
 
 ## Codex CLI (`openai-codex`)
@@ -58,8 +59,13 @@ directory; all paths can be overridden in Settings → Providers or via
   openrouter, openai, …) while `tool_id` stays `opencode`; the OpenCode page
   aggregates both views. Requests OpenCode routes through Claude Code
   (`claude-agent`) are skipped here while the Claude Code integration is enabled,
-  because they are already counted once under Claude Code from its transcripts.
-- **Quota**: not reported by OpenCode → always shown as unavailable, never guessed.
+  because they are read from its transcripts. The tool filter also matches
+  `via_tool_id`, so they still appear under OpenCode, and unfiltered totals count
+  them once.
+- **Quota**: OpenCode only reports that free usage has run out
+  (`provider.free-limit` with `retryAfterMs`). While that is in force the app
+  shows 0% left and the reset time; otherwise it shows the limit as not
+  available and never guesses a figure.
 
 ## OpenRouter (`openrouter`)
 

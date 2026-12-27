@@ -13,9 +13,11 @@
 //! **What is *not* claimed:** Anthropic does not publish subscription limits as
 //! token numbers, and local transcripts do not contain quota percentages. This
 //! collector therefore **never** converts tokens into a quota percentage.
-//! Provider-reported 5-hour / weekly percentages are only available if the user
-//! opts in to the status-line bridge (see [`parse_statusline_bridge`]), which
-//! reads the JSON Claude Code pipes to a status-line command. The application
+//! Provider-reported 5-hour / weekly percentages come from one of two places:
+//! the reading OpenCode stores with each finished Claude reply (see
+//! [`parse_opencode_limits`]), or the opt-in status-line bridge (see
+//! [`parse_statusline_bridge`]), which reads the JSON Claude Code pipes to a
+//! status-line command. The most recent reading wins. The application
 //! never edits `~/.claude` itself; the Providers page shows the snippet the
 //! user can add manually.
 
@@ -24,7 +26,7 @@ use crate::providers::common::jsonl::read_jsonl_since;
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
 use crate::quota::{provider_reported_quota, unavailable_quota};
 use crate::types::*;
-use crate::util_time::{normalize_ts, now_utc};
+use crate::util_time::{normalize_ts, now_utc, parse_ts};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::Value;
@@ -52,12 +54,12 @@ impl ProviderAdapter for ClaudeAdapter {
     }
     fn description(&self) -> &'static str {
         "Reads Claude Code session transcripts under ~/.claude/projects for token and model usage. \
-         Anthropic does not write subscription quota percentages to disk, so quota is only shown \
-         when the optional status-line bridge is configured by you."
+         The 5-hour and weekly limits are shown when you use Claude through OpenCode, or when you \
+         set up the optional status-line bridge."
     }
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
-            provider_reported_quota: true, // only via the opt-in status-line bridge
+            provider_reported_quota: true, // via OpenCode or the opt-in status-line bridge
             local_usage_records: true,
             session_history: true,
             model_breakdown: true,
@@ -83,6 +85,8 @@ pub struct ClaudeUsageEntry {
     pub timestamp: String,
     pub project: Option<String>,
     pub cwd: Option<String>,
+    /// True when OpenCode started the Claude Code process for this request.
+    pub via_opencode: bool,
     pub tokens: TokenCounts,
 }
 
@@ -135,6 +139,7 @@ pub fn parse_transcript_line(line: &str, fallback_session: &str) -> Option<Claud
         .unwrap_or_else(now_utc);
     let cwd = v.get("cwd").and_then(|c| c.as_str()).map(|s| s.to_string());
     let project = cwd.as_deref().map(project_label_from_cwd);
+    let via_opencode = v.get("entrypoint").and_then(|e| e.as_str()) == Some("opencode");
 
     let dedupe_key = match (&request_id, message_id.is_empty()) {
         (Some(req), false) => format!("claude:{message_id}:{req}"),
@@ -151,6 +156,7 @@ pub fn parse_transcript_line(line: &str, fallback_session: &str) -> Option<Claud
         timestamp,
         project,
         cwd,
+        via_opencode,
         tokens,
     })
 }
@@ -264,6 +270,38 @@ pub fn parse_statusline_bridge(raw: &str, observed_at: &str, now: DateTime<Utc>)
             resets_at,
             Some(observed_at.to_string()),
             Some(format!("Reported by Claude Code's status line (key '{key}')")),
+            now,
+        );
+        record.model_id = model_id;
+        out.push(record);
+    }
+    out
+}
+
+/// Parses the limit windows Claude returned to OpenCode, for example
+/// `{"five_hour":{"utilization":0.34,"resetsAt":1798365000},"seven_day":{…}}`.
+/// `utilization` is the used share of the limit, from 0 to 1.
+pub fn parse_opencode_limits(windows: &Value, observed_at: &str, plan: Option<&str>, now: DateTime<Utc>) -> Vec<QuotaRecord> {
+    let Some(windows) = windows.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, value) in windows {
+        let Some(utilization) = value.get("utilization").and_then(|u| u.as_f64()) else { continue };
+        let (label, window_type, model_id) = classify_limit_key(key);
+        let mut record = provider_reported_quota(
+            PROVIDER_ID,
+            "Claude",
+            Some(TOOL_ID),
+            plan,
+            &label,
+            window_type,
+            None,
+            // One decimal, so 0.07 becomes 7.0 and not 7.000000000000001.
+            (utilization * 1000.0).round() / 10.0,
+            value.get("resetsAt").and_then(json_time),
+            Some(observed_at.to_string()),
+            Some("Reported by Claude with its latest reply in OpenCode".to_string()),
             now,
         );
         record.model_id = model_id;
@@ -483,6 +521,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         result.usage.push(UsageRecord {
             dedupe_key: entry.dedupe_key,
             tool_id: ToolId::new(TOOL_ID),
+            via_tool_id: entry.via_opencode.then(|| ToolId::new(ToolId::OPENCODE)),
             provider_id: provider,
             model_id: entry.model,
             model_display_name: model_display,
@@ -513,14 +552,27 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         }
     }
 
-    if !bridge_quotas.is_empty() {
+    let mut opencode_quotas: Vec<QuotaRecord> = Vec::new();
+    if ctx.settings.provider_enabled(ProviderId::OPENCODE) {
+        if let Some(reading) = crate::providers::opencode::latest_claude_limits(ctx) {
+            opencode_quotas = parse_opencode_limits(&reading.windows, &reading.observed_at, result.plan.as_deref(), now);
+            if !opencode_quotas.is_empty() {
+                result.sources.push(reading.source.display().to_string());
+            }
+        }
+    }
+    let observed = |quotas: &[QuotaRecord]| quotas.first().and_then(|q| q.observed_at.as_deref()).and_then(parse_ts);
+
+    if !opencode_quotas.is_empty() && observed(&opencode_quotas) >= observed(&bridge_quotas) {
+        result.quotas = opencode_quotas;
+    } else if !bridge_quotas.is_empty() {
         result.quotas = bridge_quotas;
     } else {
         // Honest "we cannot know this" state instead of an invented percentage.
         let detail = if bridge_exists {
             "Status-line bridge file found but it contained no rate_limits yet — send a message in Claude Code so it can report them."
         } else {
-            "Anthropic does not write subscription quota to disk. Add the optional status-line bridge snippet (Providers → Claude Code → Details) to display the real 5-hour and weekly percentages Claude Code receives."
+            "No reading yet. The 5-hour and weekly percentages appear after a Claude reply in OpenCode, or when you add the optional status-line bridge (Providers → Claude Code → Details)."
         };
         result.quotas.push(unavailable_quota(
             PROVIDER_ID,
@@ -659,6 +711,91 @@ mod tests {
         assert_eq!(opus.window_type, WindowType::ModelSpecific);
         assert_eq!(opus.model_id.as_deref(), Some("claude-opus"));
         assert_eq!(five.plan.as_deref(), Some("Claude Pro"));
+    }
+
+    #[test]
+    fn requests_started_by_opencode_are_marked() {
+        assert!(!parse_transcript_line(SAMPLE, "s").unwrap().via_opencode);
+        let line = SAMPLE.replacen("{", r#"{"entrypoint":"opencode","#, 1);
+        assert!(parse_transcript_line(&line, "s").unwrap().via_opencode);
+        let cli = SAMPLE.replacen("{", r#"{"entrypoint":"cli","#, 1);
+        assert!(!parse_transcript_line(&cli, "s").unwrap().via_opencode);
+    }
+
+    #[test]
+    fn opencode_limits_are_fractions_of_the_limit() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 27, 9, 30, 0).unwrap();
+        let windows: Value = serde_json::from_str(
+            r#"{"five_hour":{"utilization":0.34,"resetsAt":1798365000,"status":"allowed"},"seven_day":{"utilization":0.07,"resetsAt":1798646400},"other":{"status":"allowed"}}"#,
+        )
+        .unwrap();
+        let q = parse_opencode_limits(&windows, "2026-12-27T09:28:13Z", None, now);
+        assert_eq!(q.len(), 2, "a window without a figure is left out");
+        let five = q.iter().find(|x| x.window_type == WindowType::FiveHour).unwrap();
+        assert_eq!(five.used_percent, Some(34.0));
+        assert_eq!(five.remaining_percent, Some(66.0));
+        assert_eq!(five.resets_at.as_deref(), Some("2026-12-27T09:50:00Z"));
+        assert_eq!(five.source, QuotaSource::ProviderReported);
+        let week = q.iter().find(|x| x.window_type == WindowType::Weekly).unwrap();
+        assert_eq!(week.used_percent, Some(7.0));
+        assert!(parse_opencode_limits(&Value::Null, "2026-12-27T09:28:13Z", None, now).is_empty());
+    }
+
+    #[test]
+    fn limits_come_from_opencode_unless_the_bridge_is_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let proj = home.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("s.jsonl"), format!("{SAMPLE}\n")).unwrap();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let now = Utc::now();
+        let reply_ms = now.timestamp_millis() - 60_000;
+        {
+            let conn = rusqlite::Connection::open(oc_dir.join("opencode.db")).unwrap();
+            conn.execute_batch("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);")
+                .unwrap();
+            let reply = |used: f64| {
+                format!(
+                    r#"{{"model":{{"id":"opus","providerID":"claude-agent"}},"native":{{"rateLimit":{{"unifiedWindows":{{"five_hour":{{"utilization":{used},"resetsAt":{}}}}}}}}}}}"#,
+                    now.timestamp() + 3600
+                )
+            };
+            for (id, ms, data) in [
+                ("old", reply_ms - 5000, reply(0.2)),
+                ("new", reply_ms, reply(0.35)),
+                ("no-reading", reply_ms + 5000, r#"{"model":{"id":"opus","providerID":"claude-agent"}}"#.to_string()),
+            ] {
+                conn.execute(
+                    "INSERT INTO session_message(id, session_id, type, seq, time_created, data) VALUES (?1, 's', 'assistant', 1, ?2, ?3)",
+                    rusqlite::params![id, ms, data],
+                )
+                .unwrap();
+            }
+        }
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap()).with_var("AIM_DATA_DIR", home.join("aim").to_str().unwrap());
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let cursors = BTreeMap::new();
+        let settings = AppSettings::default();
+        let used = |out: &CollectionResult| out.quotas.iter().map(|q| q.used_percent).collect::<Vec<_>>();
+
+        let out = ClaudeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors, now));
+        assert_eq!(used(&out), vec![Some(35.0)], "the newest reply with a reading wins");
+
+        // With OpenCode tracking switched off its data is not read at all.
+        let mut disabled = AppSettings::default();
+        disabled.disabled_providers = vec![ProviderId::OPENCODE.to_string()];
+        let out = ClaudeAdapter.collect(&ctx(&env, &disabled, &http, &secrets, &cursors, now));
+        assert!(out.quotas.iter().all(|q| q.source == QuotaSource::Unavailable));
+
+        // A bridge file written after that reply is the newer reading.
+        let bridge = env.claude_bridge_dir();
+        std::fs::create_dir_all(&bridge).unwrap();
+        std::fs::write(bridge.join(STATUSLINE_BRIDGE_FILE), r#"{"rate_limits":{"five_hour":{"used_percentage":42}}}"#).unwrap();
+        let out = ClaudeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors, now));
+        assert_eq!(used(&out), vec![Some(42.0)]);
     }
 
     #[test]

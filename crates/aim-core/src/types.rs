@@ -321,6 +321,11 @@ pub struct UsageRecord {
     pub dedupe_key: String,
     /// Application that produced the record (`opencode`, `claude-code`, ...).
     pub tool_id: ToolId,
+    /// Application the request was made from when that is not `tool_id` itself:
+    /// OpenCode drives Claude through Claude Code, which writes the record. The
+    /// record is stored once and listed under both applications.
+    #[serde(default)]
+    pub via_tool_id: Option<ToolId>,
     /// Provider that actually served the request (`anthropic`, `openrouter`,
     /// `openai`, `deepseek`, ...). For multi-provider tools this is *not* the
     /// tool id.

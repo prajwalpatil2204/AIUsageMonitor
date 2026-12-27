@@ -20,9 +20,10 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "init", include_str!("migrations/0001_init.sql")),
     (2, "indexes_rollups", include_str!("migrations/0002_indexes_rollups.sql")),
     (3, "overlay_compact", include_str!("migrations/0003_overlay_compact.sql")),
+    (4, "via_tool", include_str!("migrations/0004_via_tool.sql")),
 ];
 
-pub const LATEST_SCHEMA_VERSION: i64 = 3;
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 pub struct Database {
     conn: Connection,

@@ -295,6 +295,8 @@ pub struct LocalConsumption {
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
     pub reported_cost_usd: f64,
+    /// Requests without a known price, so the UI says so instead of $0.00.
+    pub unpriced_requests: i64,
     /// Always `LocallyEstimated`: this is measured local consumption, not quota.
     pub source: QuotaSource,
     pub note: String,
@@ -337,6 +339,7 @@ pub fn local_consumption(db: &Database, provider_id: &str, now: DateTime<Utc>) -
             total_tokens: totals.total_tokens,
             estimated_cost_usd: totals.estimated_cost_usd,
             reported_cost_usd: totals.reported_cost_usd,
+            unpriced_requests: totals.unpriced_requests,
             source: QuotaSource::LocallyEstimated,
             note: "Measured from local usage records — this is consumption, not a subscription quota".into(),
         });

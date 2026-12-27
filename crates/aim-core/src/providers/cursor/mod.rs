@@ -115,6 +115,7 @@ pub fn parse_usage_events(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<
             tokens,
             reported_cost_usd: charged_cents.map(|c| c / 100.0),
             estimated_cost_usd: charged_cents.map(|c| c / 100.0),
+            via_tool_id: None,
             cost_source: if charged_cents.is_some() { QuotaSource::ProviderReported } else { QuotaSource::Unavailable },
         });
     }

@@ -200,6 +200,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                     },
                     reported_cost_usd: None,
                     estimated_cost_usd: None,
+                    via_tool_id: None,
                     cost_source: QuotaSource::Unavailable,
                 });
             }

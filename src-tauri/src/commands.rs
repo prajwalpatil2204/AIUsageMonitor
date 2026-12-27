@@ -397,7 +397,8 @@ pub fn get_session_detail(state: State<'_, Arc<AppState>>, session_id: String) -
 #[tauri::command]
 pub fn get_opencode_overview(state: State<'_, Arc<AppState>>, days: i64) -> CmdResult<OpenCodeOverview> {
     let db = state.db.lock().map_err(|_| "database lock poisoned".to_string())?;
-    map_err(usage::opencode_overview(&db, days.clamp(1, 3650)))
+    let settings = AppSettings::load(&db);
+    map_err(usage::opencode_overview(&db, days.clamp(1, 3650), settings.stale_after_secs))
 }
 
 #[tauri::command]

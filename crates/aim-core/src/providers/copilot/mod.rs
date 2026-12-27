@@ -192,6 +192,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                     tokens: TokenCounts::default(),
                     reported_cost_usd: if item.net_amount > 0.0 { Some(item.net_amount) } else { None },
                     estimated_cost_usd: if item.net_amount > 0.0 { Some(item.net_amount) } else { None },
+                    via_tool_id: None,
                     cost_source: if item.net_amount > 0.0 { QuotaSource::ProviderReported } else { QuotaSource::Unavailable },
                 });
             }

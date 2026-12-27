@@ -347,7 +347,7 @@ impl<'a> Engine<'a> {
             let total: i64 = self
                 .db
                 .connection()
-                .query_row("SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1", [tool_id], |r| r.get(0))
+                .query_row("SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1 OR via_tool_id = ?1", [tool_id], |r| r.get(0))
                 .unwrap_or(0);
             let since = (chrono::Utc::now() - chrono::Duration::hours(24))
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -355,7 +355,7 @@ impl<'a> Engine<'a> {
                 .db
                 .connection()
                 .query_row(
-                    "SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1 AND ts >= ?2",
+                    "SELECT COUNT(*) FROM usage_records WHERE (tool_id = ?1 OR via_tool_id = ?1) AND ts >= ?2",
                     rusqlite::params![tool_id, since],
                     |r| r.get(0),
                 )

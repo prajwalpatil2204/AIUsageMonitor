@@ -36,10 +36,10 @@ use crate::db::Database;
 use crate::error::{AimError, Result};
 use crate::providers::common::fsutil::{collect_files, WalkLimits};
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
-use crate::quota::unavailable_quota;
+use crate::quota::{provider_reported_quota, unavailable_quota};
 use crate::types::*;
 use crate::util_time::{from_unix_millis, now_utc};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,8 +64,9 @@ impl ProviderAdapter for OpenCodeAdapter {
     fn description(&self) -> &'static str {
         "Reads OpenCode's local database (or legacy JSON storage). Every assistant message is \
          attributed to the provider and model OpenCode actually used — OpenCode requests are never \
-         merged into a single provider or model. OpenCode itself exposes no subscription quota; \
-         quota for the underlying providers is tracked by those providers' own integrations."
+         merged into a single provider or model. Claude requests made through OpenCode are included \
+         here and under Claude Code. For its free models OpenCode only reports when the limit is \
+         reached and when it resets, not how much is left."
     }
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
@@ -99,7 +100,8 @@ pub struct OpenCodeMessage {
 /// Provider id OpenCode records for requests it routed through Claude Code.
 /// Those same requests are written to `~/.claude/projects` and collected by the
 /// Claude Code integration with exact model ids, so recording them here too
-/// would double count them while the Claude collector is enabled.
+/// would double count them while the Claude collector is enabled. That collector
+/// marks them with `via_tool_id`, which is how they appear under OpenCode.
 const CLAUDE_AGENT_PROVIDER: &str = "claude-agent";
 
 /// Normalises an OpenCode provider id into our canonical, lowercase form while
@@ -449,6 +451,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             // request read from two sources can never be stored twice.
             dedupe_key: format!("opencode:{}", m.message_id),
             tool_id: ToolId::new(TOOL_ID),
+            via_tool_id: None,
             provider_id: ProviderId::new(&m.provider_id),
             model_id: m.model_id.clone(),
             model_display_name: model_display,
@@ -478,18 +481,11 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         Some(format!("{} provider(s) used", seen_providers.len()))
     };
 
-    // OpenCode exposes no subscription quota of its own. We say so explicitly
-    // instead of inventing one; real quota for Anthropic/OpenAI/etc. comes from
-    // those providers' own collectors and is shown at provider level.
-    result.quotas.push(unavailable_quota(
-        PROVIDER_ID,
-        "OpenCode",
-        Some(TOOL_ID),
-        "Provider usage",
-        WindowType::ProviderSpecific,
-        "OpenCode records token usage per provider and model but has no subscription quota of its own. Subscription quota for the underlying providers (Anthropic, OpenAI, …) is shown under those providers, because it cannot be attributed to individual models or to OpenCode itself.",
-        ctx.now,
-    ));
+    // OpenCode never says how much free usage is left, only that the limit was
+    // hit and when it lifts. Limits of Anthropic/OpenAI/etc. come from those
+    // providers' own collectors.
+    let free_limit = db_path.as_deref().and_then(|path| latest_free_limit(path, ctx.now));
+    result.quotas.push(free_limit_quota(free_limit.as_ref(), ctx.now));
 
     result.state = Some(if result.usage.is_empty() { IntegrationState::Idle } else { IntegrationState::Active });
     result.message = Some(if read_notes.is_empty() {
@@ -498,6 +494,120 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         read_notes.join("; ")
     });
     result
+}
+
+/// Label of the window that tracks OpenCode's free models.
+const FREE_LIMIT_LABEL: &str = "Free models";
+/// Claude's longest window is weekly, so older readings have always reset.
+const CLAUDE_LIMIT_LOOKBACK_DAYS: i64 = 8;
+const FREE_LIMIT_LOOKBACK_DAYS: i64 = 30;
+
+/// The newest limit reading Claude returned to OpenCode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeLimitReading {
+    /// Window name to `{utilization, resetsAt}`, exactly as Claude sent it.
+    pub windows: Value,
+    pub observed_at: String,
+    pub source: PathBuf,
+}
+
+/// Reads the limit figures OpenCode stores with finished Claude replies.
+/// Used by the Claude collector, which owns Claude's quota windows.
+pub fn latest_claude_limits(ctx: &CollectContext<'_>) -> Option<ClaudeLimitReading> {
+    let source = locate_sources(ctx).0?;
+    let db = Database::open_read_only(&source).ok()?;
+    let since = ctx.now.timestamp_millis() - CLAUDE_LIMIT_LOOKBACK_DAYS * 86_400_000;
+    let (observed_ms, windows): (i64, String) = db
+        .connection()
+        .query_row(
+            "SELECT CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
+                    json_extract(data, '$.native.rateLimit.unifiedWindows')
+             FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND json_extract(data, '$.model.providerID') = ?2
+               AND json_type(data, '$.native.rateLimit.unifiedWindows') = 'object'
+             ORDER BY time_created DESC LIMIT 1",
+            rusqlite::params![since, CLAUDE_AGENT_PROVIDER],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    Some(ClaudeLimitReading {
+        windows: serde_json::from_str(&windows).ok()?,
+        observed_at: from_unix_millis(observed_ms)?,
+        source,
+    })
+}
+
+/// The last time OpenCode refused a request because free usage had run out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FreeLimitHit {
+    pub hit_at_ms: i64,
+    pub resets_at_ms: Option<i64>,
+    /// A free request succeeded afterwards, so the limit no longer applies.
+    pub lifted: bool,
+}
+
+fn latest_free_limit(path: &Path, now: DateTime<Utc>) -> Option<FreeLimitHit> {
+    let db = Database::open_read_only(path).ok()?;
+    let conn = db.connection();
+    let since = now.timestamp_millis() - FREE_LIMIT_LOOKBACK_DAYS * 86_400_000;
+    let (created_ms, hit_at_ms, retry_ms): (i64, i64, Option<i64>) = conn
+        .query_row(
+            "SELECT time_created,
+                    CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
+                    CAST(json_extract(data, '$.error.retryAfterMs') AS INTEGER)
+             FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND json_extract(data, '$.error.type') = 'provider.free-limit'
+             ORDER BY time_created DESC LIMIT 1",
+            [since],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()?;
+    let lifted = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_message
+             WHERE type = 'assistant' AND time_created > ?1
+               AND json_extract(data, '$.model.providerID') = ?2
+               AND json_extract(data, '$.error') IS NULL
+               AND json_extract(data, '$.tokens.output') > 0)",
+            rusqlite::params![created_ms, PROVIDER_ID],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    Some(FreeLimitHit { hit_at_ms, resets_at_ms: retry_ms.map(|retry| hit_at_ms + retry), lifted })
+}
+
+/// Turns the free-limit state into a quota window: 0% left while the limit is
+/// in force, otherwise "not available" because OpenCode gives no figure.
+fn free_limit_quota(hit: Option<&FreeLimitHit>, now: DateTime<Utc>) -> QuotaRecord {
+    let active_reset = hit
+        .filter(|h| !h.lifted)
+        .and_then(|h| h.resets_at_ms)
+        .filter(|resets| *resets > now.timestamp_millis());
+    if let Some(resets_at_ms) = active_reset {
+        // No `observed_at`: the refusal stays true until the reset time, so it
+        // must not be flagged as an old reading while the limit is in force.
+        return provider_reported_quota(
+            PROVIDER_ID,
+            DISPLAY_NAME,
+            Some(TOOL_ID),
+            None,
+            FREE_LIMIT_LABEL,
+            WindowType::ProviderSpecific,
+            None,
+            100.0,
+            from_unix_millis(resets_at_ms),
+            None,
+            Some("OpenCode reported that its free usage has run out. Free models work again after the reset.".to_string()),
+            now,
+        );
+    }
+    let mut detail = "OpenCode does not report how much free usage is left, only when the limit is reached. The reset time appears here when that happens.".to_string();
+    if let Some(at) = hit.and_then(|h| ts_from_ms(h.hit_at_ms)) {
+        detail.push_str(&format!(" Last reached on {}.", at.with_timezone(&Local).format("%-d %b %Y at %H:%M")));
+    }
+    unavailable_quota(PROVIDER_ID, DISPLAY_NAME, Some(TOOL_ID), FREE_LIMIT_LABEL, WindowType::ProviderSpecific, &detail, now)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -973,6 +1083,54 @@ mod tests {
         assert_eq!(out.usage.len(), 1);
         assert_eq!(out.usage[0].provider_id.as_str(), "anthropic");
         assert_eq!(out.usage[0].model_id, "claude-sonnet-4-5");
+    }
+
+    #[test]
+    fn free_limit_is_shown_only_while_it_is_in_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let db_path = oc_dir.join("opencode.db");
+        let hit = now().timestamp_millis() - 45 * 60_000;
+        let refused = r#"{"model":{"id":"big-pickle","providerID":"opencode"},"error":{"type":"provider.free-limit","status":429,"retryAfterMs":4213000}}"#;
+        let ok = r#"{"model":{"id":"big-pickle","providerID":"opencode"},"tokens":{"input":10,"output":5}}"#;
+        make_v2_db(&db_path, &[("m0", "ses_1", hit - 1000, "", ok), ("m1", "ses_1", hit, "", refused)]);
+
+        let env = PathEnv::for_test(HostOs::Linux, home.to_str().unwrap());
+        let settings = AppSettings::default();
+        let http = MockHttpClient::new();
+        let secrets = MemorySecretStore::new();
+        let cursors = BTreeMap::new();
+        let out = OpenCodeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors));
+        assert_eq!(out.usage.len(), 1, "a refused request is not usage");
+        assert_eq!(out.quotas.len(), 1);
+        let q = &out.quotas[0];
+        assert_eq!(q.source, QuotaSource::ProviderReported);
+        assert_eq!(q.remaining_percent, Some(0.0));
+        assert_eq!(q.resets_at, from_unix_millis(hit + 4_213_000));
+        // 45 minutes old, but still in force: not a stale reading.
+        let evaluated = crate::quota::evaluate_record(q.clone(), now(), 1800);
+        assert_eq!(evaluated.record.availability, Availability::Available);
+
+        // Once the reset time has passed there is no figure to show.
+        let later = latest_free_limit(&db_path, now()).unwrap();
+        let q = free_limit_quota(Some(&later), now() + chrono::Duration::hours(1));
+        assert_eq!(q.source, QuotaSource::Unavailable);
+        assert_eq!(q.used_percent, None);
+        assert!(q.detail.unwrap().contains("Last reached on"));
+
+        // A free request that succeeds after the refusal lifts it early.
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "INSERT INTO session_message(id, session_id, type, seq, time_created, data) VALUES ('m2', 'ses_1', 'assistant', 1, ?1, ?2)",
+                rusqlite::params![hit + 1000, ok],
+            )
+            .unwrap();
+        let lifted = latest_free_limit(&db_path, now()).unwrap();
+        assert!(lifted.lifted);
+        assert_eq!(free_limit_quota(Some(&lifted), now()).source, QuotaSource::Unavailable);
     }
 
     #[test]

@@ -44,6 +44,11 @@ describe("QuotaRow", () => {
     expect(screen.getByText(/provider-reported/i)).toBeInTheDocument();
   });
 
+  it("shows how much is left in the compact overlay too", () => {
+    render(<QuotaRow quota={makeQuota()} compact />);
+    expect(screen.getByText(/58%\s*left/)).toBeInTheDocument();
+  });
+
   it("renders an explicit unavailable state instead of a fake number", () => {
     render(
       <QuotaRow

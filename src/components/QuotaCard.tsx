@@ -92,7 +92,7 @@ export function QuotaRow({
               >
                 {formatPercent(used, 0)} used
               </span>
-              {!compact && quota.remainingPercent !== null && (
+              {quota.remainingPercent !== null && (
                 <span className="text-[11px] text-subtle tabular">
                   · {formatPercent(quota.remainingPercent, 0)} left
                 </span>

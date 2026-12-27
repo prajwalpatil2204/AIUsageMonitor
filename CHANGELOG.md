@@ -2,6 +2,25 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
+## [1.0.9] — 2026-12-27
+
+### Fixed
+
+- The OpenCode page includes the Claude requests made through OpenCode. They
+  are also listed under Claude Code and count once in the app's totals.
+- "Usage remaining" is at the top of the OpenCode page.
+- Locally measured consumption says "no price" instead of $0.00 for models
+  without a known price.
+- The short overlay shows how much is left, not only how much is used.
+
+### Added
+
+- Claude's 5-hour and weekly limits are read from the figures Claude returns
+  with each reply in OpenCode. The status-line bridge is no longer needed for
+  this.
+- When OpenCode's free usage runs out, the app shows this with the reset time.
+  OpenCode does not report how much free usage is left before that point.
+
 ## [1.0.8] — 2026-12-27
 
 ### Fixed

@@ -150,7 +150,10 @@ impl UsageFilter {
             args.push(Value::Text(pr.clone()));
         }
         if let Some(t) = &self.tool_id {
-            parts.push(format!("{p}tool_id = ?"));
+            // A request OpenCode made through Claude Code belongs to both
+            // applications; it is one row, so unfiltered totals count it once.
+            parts.push(format!("({p}tool_id = ? OR {p}via_tool_id = ?)"));
+            args.push(Value::Text(t.clone()));
             args.push(Value::Text(t.clone()));
         }
         if let Some(m) = &self.model_id {
@@ -252,7 +255,12 @@ pub fn usage_by_model(db: &Database, filter: &UsageFilter) -> Result<Vec<ModelUs
 fn tools_for_model(db: &Database, provider_id: &str, model_id: &str) -> Result<Vec<String>> {
     let mut stmt = db
         .connection()
-        .prepare("SELECT DISTINCT tool_id FROM usage_records WHERE provider_id = ?1 AND model_id = ?2 ORDER BY tool_id")?;
+        .prepare(
+            "SELECT tool_id FROM usage_records WHERE provider_id = ?1 AND model_id = ?2
+             UNION
+             SELECT via_tool_id FROM usage_records WHERE provider_id = ?1 AND model_id = ?2 AND via_tool_id IS NOT NULL
+             ORDER BY 1",
+        )?;
     let rows = stmt.query_map(params![provider_id, model_id], |r| r.get::<_, String>(0))?;
     let mut out = Vec::new();
     for r in rows {
@@ -538,7 +546,8 @@ pub fn list_sessions(db: &Database, tool_id: Option<&str>, limit: i64) -> Result
                                   SUM(CASE WHEN estimated_cost_usd IS NULL AND COALESCE(reported_cost_usd, 0) <= 0 THEN 1 ELSE 0 END) unpriced
                            FROM usage_records GROUP BY session_id) u ON u.session_id = s.session_id";
     let sql = match tool_id {
-        Some(_) => format!("{base} WHERE s.tool_id = ?1 ORDER BY IFNULL(s.last_activity_at, s.started_at) DESC LIMIT ?2"),
+        Some(_) => format!("{base} WHERE (s.tool_id = ?1 OR EXISTS (
+                    SELECT 1 FROM usage_records v WHERE v.session_id = s.session_id AND v.via_tool_id = ?1)) ORDER BY IFNULL(s.last_activity_at, s.started_at) DESC LIMIT ?2"),
         None => format!("{base} ORDER BY IFNULL(s.last_activity_at, s.started_at) DESC LIMIT ?1"),
     };
     let mut stmt = db.connection().prepare(&sql)?;
@@ -1046,6 +1055,7 @@ mod tests {
             tokens: TokenCounts { input: tokens, output: tokens / 2, cache_read: 0, cache_write: 0, reasoning: 0 },
             reported_cost_usd: None,
             estimated_cost_usd: Some(cost),
+            via_tool_id: None,
             cost_source: QuotaSource::ApiEquivalentCost,
         };
         // Dates are relative to today (local, matching the local-time buckets)

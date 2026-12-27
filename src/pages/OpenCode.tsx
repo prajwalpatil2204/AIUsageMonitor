@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../services/ipc";
 import { useNow, usePolling } from "../hooks";
-import { Badge, Banner, Card, Cost, DataTable, EmptyState, PageHeader, SectionHeading, StatTile } from "../components/ui";
+import { Badge, Card, Cost, DataTable, EmptyState, PageHeader, SectionHeading, StatTile } from "../components/ui";
 import { ProviderQuotaBlockView } from "../components/QuotaCard";
 import { TokenTrendChart } from "../charts";
 import { formatLocalDateTime, formatNumber, formatTokens } from "../services/format";
@@ -23,7 +23,7 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
     <div className="animate-in">
       <PageHeader
         title="OpenCode"
-        description="OpenCode is tracked as a tool: every request is attributed to the provider and model that actually served it. Nothing is merged into a single OpenCode bucket. Claude requests made through OpenCode are counted under Claude Code, so they are never double counted."
+        description="OpenCode is tracked as a tool: every request is attributed to the provider and model that actually served it. Claude requests made through OpenCode are included here and under Claude Code, and count once in the app's totals."
         actions={
           <select className="input" value={days} onChange={(e) => setDays(Number(e.target.value))}>
             <option value={7}>Last 7 days</option>
@@ -48,6 +48,17 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
           hint="In the selected range · each model tracked independently"
         />
       </div>
+
+      {data && data.providerQuotas.length > 0 && (
+        <Card className="mb-4">
+          <SectionHeading title="Usage remaining" subtitle={data.quotaNote} />
+          <div className="flex flex-col gap-2">
+            {data.providerQuotas.map((block) => (
+              <ProviderQuotaBlockView key={block.providerId} block={block} now={now} onClick={() => onOpenProvider(block.providerId)} />
+            ))}
+          </div>
+        </Card>
+      )}
 
       <div className="flex items-center gap-1.5 mb-4" role="tablist" aria-label="OpenCode views">
         {(
@@ -95,7 +106,14 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
           {tab === "overall" && (
             <div className="flex flex-col gap-4">
               <Card>
-                <SectionHeading title="Overall OpenCode usage" subtitle="All providers and models combined — the sum of independently tracked requests." />
+                <SectionHeading
+                  title="Overall OpenCode usage"
+                  subtitle={
+                    data.sharedWithClaudeCode > 0
+                      ? `All providers and models combined. ${formatNumber(data.sharedWithClaudeCode)} Claude requests in this range are also listed under Claude Code.`
+                      : "All providers and models combined."
+                  }
+                />
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
                   <MiniStat label="Requests" value={formatNumber(data.overall.requests)} />
                   <MiniStat label="Input tokens" value={formatTokens(data.overall.inputTokens)} />
@@ -103,26 +121,6 @@ export function OpenCodePage({ onOpenProvider }: { onOpenProvider: (id: string) 
                   <MiniStat label="Cache tokens" value={formatTokens(data.overall.cacheReadTokens + data.overall.cacheWriteTokens)} />
                 </div>
                 {data.series.length ? <TokenTrendChart data={data.series} height={200} bucket="day" /> : <EmptyState title="No usage in this range" />}
-              </Card>
-
-              <Card>
-                <SectionHeading
-                  title="Subscription quota for the providers OpenCode used"
-                  subtitle="Quota belongs to the provider, not to OpenCode and not to an individual model."
-                />
-                <Banner tone="info">{data.quotaNote}</Banner>
-                <div className="mt-3 flex flex-col gap-2">
-                  {data.providerQuotas.length ? (
-                    groupByProvider(data.providerQuotas).map((block) => (
-                      <ProviderQuotaBlockView key={block.providerId} block={block} now={now} onClick={() => onOpenProvider(block.providerId)} />
-                    ))
-                  ) : (
-                    <p className="text-xs text-muted py-3">
-                      None of the providers used through OpenCode currently report subscription quota on this machine.
-                      Claude and Codex quota appear here (and on the dashboard) as soon as those providers report it.
-                    </p>
-                  )}
-                </div>
               </Card>
             </div>
           )}
@@ -359,32 +357,4 @@ function MiniStat({ label, value }: { label: string; value: string }) {
       <div className="text-lg font-semibold tabular mt-1">{value}</div>
     </div>
   );
-}
-
-function groupByProvider(quotas: import("../types").QuotaRecord[]) {
-  const map = new Map<string, import("../types").QuotaRecord[]>();
-  quotas.forEach((q) => {
-    const list = map.get(q.providerId) ?? [];
-    list.push(q);
-    map.set(q.providerId, list);
-  });
-  return Array.from(map.entries()).map(([providerId, list]) => ({
-    providerId,
-    providerName: list[0]?.providerName ?? providerId,
-    plan: list[0]?.plan ?? null,
-    accountLabel: list[0]?.accountId ?? null,
-    quotas: list.map((q) => ({
-      ...q,
-      secondsToReset: null,
-      resetCountdown: null,
-      observationAgeSecs: null,
-      collectionAgeSecs: null,
-      mostRestrictive: false,
-      sortRank: 0,
-    })),
-    tightestRemainingPercent: null,
-    tightestLabel: null,
-    hasProviderReportedData: list.some((q) => q.source === "provider-reported"),
-    availabilityNote: null,
-  }));
 }

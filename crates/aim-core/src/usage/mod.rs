@@ -11,6 +11,7 @@ use crate::db::repo::queries::{self, ModelUsageRow, ProviderUsageRow, SessionRow
 use crate::db::Database;
 use crate::error::Result;
 use crate::pricing;
+use crate::quota::{build_overview, ProviderQuotaBlock};
 use crate::types::*;
 use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -109,10 +110,12 @@ pub struct OpenCodeOverview {
     pub models: Vec<ModelUsageRow>,
     pub sessions: Vec<SessionRow>,
     pub series: Vec<TimeSeriesPoint>,
-    /// Provider-level subscription quota for the providers OpenCode used. Quota
-    /// belongs to the *provider*, not to OpenCode and not to a model, so it is
-    /// reported here at provider level only.
-    pub provider_quotas: Vec<QuotaRecord>,
+    /// Requests in the selected range that OpenCode made through Claude Code.
+    /// They are included above and also listed under Claude Code.
+    pub shared_with_claude_code: i64,
+    /// Limits of the providers OpenCode used, evaluated against the current
+    /// time. A limit belongs to the *provider*, not to an individual model.
+    pub provider_quotas: Vec<ProviderQuotaBlock>,
     pub quota_note: String,
     pub model_change_sessions: Vec<SessionModelHistory>,
 }
@@ -126,7 +129,7 @@ pub struct SessionModelHistory {
     pub last_activity_at: Option<String>,
 }
 
-pub fn opencode_overview(db: &Database, days: i64) -> Result<OpenCodeOverview> {
+pub fn opencode_overview(db: &Database, days: i64, stale_after_secs: i64) -> Result<OpenCodeOverview> {
     let now = chrono::Utc::now();
     let iso = |d: chrono::DateTime<chrono::Utc>| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let base = UsageFilter { tool_id: Some(ToolId::OPENCODE.to_string()), ..Default::default() };
@@ -147,10 +150,21 @@ pub fn opencode_overview(db: &Database, days: i64) -> Result<OpenCodeOverview> {
     let used_providers: Vec<String> =
         queries::usage_by_provider(db, &base)?.into_iter().map(|p| p.provider_id).collect();
     let all_quotas = queries::latest_quotas(db)?;
-    let provider_quotas: Vec<QuotaRecord> = all_quotas
+    let used_quotas: Vec<QuotaRecord> = all_quotas
         .into_iter()
-        .filter(|q| used_providers.iter().any(|p| p == q.provider_id.as_str()))
+        .filter(|q| {
+            let id = q.provider_id.as_str();
+            id == ProviderId::OPENCODE || used_providers.iter().any(|p| p == id)
+        })
         .collect();
+    let provider_quotas = build_overview(used_quotas, now, stale_after_secs).providers;
+
+    let window_from = filter_window.from.clone().unwrap_or_default();
+    let shared_with_claude_code: i64 = db.connection().query_row(
+        "SELECT COUNT(*) FROM usage_records WHERE tool_id = ?1 AND via_tool_id = ?2 AND ts >= ?3",
+        [ToolId::CLAUDE_CODE, ToolId::OPENCODE, window_from.as_str()],
+        |r| r.get(0),
+    )?;
 
     let model_change_sessions: Vec<SessionModelHistory> = sessions
         .iter()
@@ -171,11 +185,11 @@ pub fn opencode_overview(db: &Database, days: i64) -> Result<OpenCodeOverview> {
         models,
         sessions,
         series,
+        shared_with_claude_code,
         provider_quotas,
         quota_note:
-            "OpenCode has no subscription quota of its own. Where the providers you used through OpenCode \
-             (Anthropic, OpenAI, …) expose subscription quota, it is shown here at provider level — it \
-             cannot be attributed to an individual model."
+            "Limits are set per provider, not per model. Only figures a provider actually reported are shown, \
+             so a provider without a percentage here does not tell this computer how much is left."
                 .to_string(),
         model_change_sessions,
     })
@@ -270,6 +284,7 @@ mod tests {
         UsageRecord {
             dedupe_key: key.into(),
             tool_id: ToolId::new(tool),
+            via_tool_id: None,
             provider_id: ProviderId::new(provider),
             model_id: model.into(),
             model_display_name: crate::models::friendly_display_name(provider, model),
@@ -332,11 +347,67 @@ mod tests {
         }
         let old = rec("e", "opencode", "openai", "gpt-5-mini", "s3", &ago(24 * 30), 1000, 100);
         repo::insert_usage_record_counted(&db, &old).unwrap();
-        let ov = opencode_overview(&db, 7).unwrap();
+        let ov = opencode_overview(&db, 7, 1800).unwrap();
         assert_eq!(ov.overall.requests, 5, "the overall total is all-time");
         assert_eq!(ov.models.len(), 4, "four models in range, none merged");
         assert_eq!(ov.providers.len(), 3);
-        assert!(ov.quota_note.contains("provider level"));
+        assert!(ov.quota_note.contains("per provider"));
+        assert_eq!(ov.shared_with_claude_code, 0);
+    }
+
+    #[test]
+    fn claude_requests_made_through_opencode_show_in_both_places_but_count_once() {
+        let db = Database::open_in_memory().unwrap();
+        pricing::seed_builtin_prices(&db).unwrap();
+        repo::ensure_provider(&db, "anthropic", "Anthropic", "subscription").unwrap();
+        repo::ensure_provider(&db, "opencode", "OpenCode", "tool").unwrap();
+        let ts = crate::util_time::now_utc();
+
+        let mut via = rec("claude:1", "claude-code", "anthropic", "claude-opus-4-5", "s1", &ts, 1000, 100);
+        // First stored without the origin (older versions), then read again with it.
+        repo::insert_usage_record_counted(&db, &via).unwrap();
+        via.via_tool_id = Some(ToolId::new(ToolId::OPENCODE));
+        assert!(!repo::insert_usage_record_counted(&db, &via).unwrap());
+        // A later read that lacks the origin must not erase it.
+        via.via_tool_id = None;
+        repo::insert_usage_record_counted(&db, &via).unwrap();
+
+        let direct = rec("claude:2", "claude-code", "anthropic", "claude-opus-4-5", "s2", &ts, 1000, 100);
+        repo::insert_usage_record_counted(&db, &direct).unwrap();
+        repo::insert_usage_record_counted(&db, &rec("oc:1", "opencode", "opencode", "big-pickle", "s3", &ts, 10, 1)).unwrap();
+        for (tool, session) in [("claude-code", "s1"), ("claude-code", "s2"), ("opencode", "s3")] {
+            repo::upsert_session(
+                &db,
+                &UsageSession {
+                    session_id: session.into(),
+                    tool_id: ToolId::new(tool),
+                    provider_id: ProviderId::new("anthropic"),
+                    project: None,
+                    title: None,
+                    started_at: Some(ts.clone()),
+                    last_activity_at: Some(ts.clone()),
+                    models: vec!["m".into()],
+                },
+            )
+            .unwrap();
+        }
+        let quota = crate::quota::provider_reported_quota(
+            "anthropic", "Claude", Some("claude-code"), None, "5-hour limit", WindowType::FiveHour, None, 34.0,
+            Some((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()), Some(ts.clone()), None, chrono::Utc::now(),
+        );
+        repo::insert_quota_snapshot(&db, &quota).unwrap();
+
+        let ov = opencode_overview(&db, 7, 1800).unwrap();
+        assert_eq!(ov.overall.requests, 2, "the direct Claude Code request is not OpenCode usage");
+        assert_eq!(ov.shared_with_claude_code, 1);
+        assert_eq!(ov.sessions.len(), 2);
+        assert!(ov.models.iter().any(|m| m.model_id == "claude-opus-4-5" && m.requests == 1));
+        let claude = ov.provider_quotas.iter().find(|b| b.provider_id == "anthropic").unwrap();
+        assert_eq!(claude.tightest_remaining_percent, Some(66.0));
+
+        let claude_only = UsageFilter { tool_id: Some(ToolId::CLAUDE_CODE.into()), ..Default::default() };
+        assert_eq!(queries::usage_totals(&db, &claude_only).unwrap().requests, 2);
+        assert_eq!(queries::usage_totals(&db, &UsageFilter::default()).unwrap().requests, 3, "never double counted");
     }
 
     #[test]
