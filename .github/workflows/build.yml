@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # GitHub does not build main after an automatic merge, and each update is tested
+  # on its own. This checks them together, the day after Dependabot's updates.
+  schedule:
+    - cron: '17 5 * * 2'
 
 permissions:
   contents: read
