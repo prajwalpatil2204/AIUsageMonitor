@@ -2,7 +2,7 @@
 
 All notable changes to AI Usage Monitor are documented here.
 
-## [1.2.1] - 2026-12-27
+## [1.2.1] — 2026-12-27
 
 ### Fixed
 
