@@ -46,6 +46,23 @@ impl UreqClient {
     pub fn new(timeout_secs: u64) -> Self {
         UreqClient { timeout_secs: timeout_secs.clamp(2, 120) }
     }
+
+    #[cfg(windows)]
+    fn agent(&self) -> ureq::Agent {
+        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+        // Without this `ureq` expects Rustls, which is not compiled in, and
+        // panics on every https request.
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(std::time::Duration::from_secs(self.timeout_secs)))
+            .http_status_as_error(false)
+            .build()
+            .new_agent()
+    }
 }
 
 #[cfg(windows)]
@@ -68,12 +85,7 @@ pub fn redact_url(url: &str) -> String {
 #[cfg(windows)]
 impl HttpClient for UreqClient {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse> {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(self.timeout_secs)))
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
-        let mut req = agent.get(url);
+        let mut req = self.agent().get(url);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -92,12 +104,7 @@ impl HttpClient for UreqClient {
     }
 
     fn post_json(&self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<HttpResponse> {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(self.timeout_secs)))
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
-        let mut req = agent.post(url).header("Content-Type", "application/json");
+        let mut req = self.agent().post(url).header("Content-Type", "application/json");
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -261,6 +268,23 @@ mod tests {
     #[test]
     fn basic_auth_header_shape() {
         assert_eq!(basic_auth("key123", ""), "Basic a2V5MTIzOg==");
+    }
+
+    /// The mock cannot show whether real requests are encrypted, so this looks
+    /// at the first byte that reaches a local server.
+    #[cfg(windows)]
+    #[test]
+    fn https_requests_start_a_tls_handshake() {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://127.0.0.1:{}/", server.local_addr().unwrap().port());
+        let first_byte = std::thread::spawn(move || {
+            let mut byte = [0];
+            server.accept().unwrap().0.read_exact(&mut byte).unwrap();
+            byte[0]
+        });
+        assert!(UreqClient::new(5).get(&url, &[]).is_err(), "the server hangs up");
+        assert_eq!(first_byte.join().unwrap(), 0x16, "a TLS handshake record");
     }
 
     #[test]
