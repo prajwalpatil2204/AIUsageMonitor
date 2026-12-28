@@ -15,6 +15,7 @@ thiserror.workspace = true
 tracing.workspace = true
 rusqlite.workspace = true
 dirs.workspace = true
+memchr.workspace = true
 tracing-subscriber.workspace = true
 # Pure-Rust zstd decoder for compressed Codex rollouts (`.jsonl.zst`). Only the
 # std decoding path is enabled (no checksum `hash` feature, no dict_builder),

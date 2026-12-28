@@ -25,6 +25,7 @@
 //! API-equivalent estimates computed by our own pricing engine, clearly marked.
 
 use crate::providers::common::fsutil::{collect_files, WalkLimits};
+use crate::providers::common::json::{parse_kept, Keep};
 use crate::providers::common::rollout::read_rollout_lines;
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
 use crate::quota::{provider_reported_quota, unavailable_quota};
@@ -99,6 +100,28 @@ pub struct CodexWindow {
     pub resets_at: Option<String>,
 }
 
+/// The parts of a rollout line that are used.
+const ROLLOUT_FIELDS: Keep = Keep::Fields(&[
+    ("type", Keep::All),
+    ("timestamp", Keep::All),
+    (
+        "payload",
+        Keep::Fields(&[
+            ("type", Keep::All),
+            ("timestamp", Keep::All),
+            ("id", Keep::All),
+            ("session_id", Keep::All),
+            ("cwd", Keep::All),
+            ("cli_version", Keep::All),
+            ("originator", Keep::All),
+            ("model", Keep::All),
+            ("model_info", Keep::Fields(&[("slug", Keep::All), ("id", Keep::All)])),
+            ("info", Keep::Fields(&[("total_token_usage", Keep::All), ("last_token_usage", Keep::All)])),
+            ("rate_limits", Keep::All),
+        ]),
+    ),
+]);
+
 /// Extracts the payload of a rollout line, tolerating the two shapes Codex has
 /// used (`{"type":"event_msg","payload":{...}}` and a bare payload object).
 fn payload_of(v: &Value) -> Option<&Value> {
@@ -110,9 +133,8 @@ fn payload_of(v: &Value) -> Option<&Value> {
     None
 }
 
-pub fn parse_token_event(line: &str) -> Option<CodexTokenEvent> {
-    let v: Value = serde_json::from_str(line).ok()?;
-    let payload = payload_of(&v)?;
+pub fn parse_token_event(v: &Value) -> Option<CodexTokenEvent> {
+    let payload = payload_of(v)?;
     if payload.get("type").and_then(|t| t.as_str()) != Some("token_count") {
         return None;
     }
@@ -209,10 +231,9 @@ pub struct CodexSessionMeta {
     pub originator: Option<String>,
 }
 
-pub fn parse_meta_event(line: &str) -> Option<CodexSessionMeta> {
-    let v: Value = serde_json::from_str(line).ok()?;
+pub fn parse_meta_event(v: &Value) -> Option<CodexSessionMeta> {
     let line_type = v.get("type").and_then(|t| t.as_str())?;
-    let payload = payload_of(&v)?;
+    let payload = payload_of(v)?;
     match line_type {
         "session_meta" => Some(CodexSessionMeta {
             session_id: payload
@@ -327,7 +348,8 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         let mut current_model: Option<String> = None;
 
         let read = read_rollout_lines(&file, |line| {
-            if let Some(m) = parse_meta_event(line) {
+            let Ok(line) = parse_kept(line, ROLLOUT_FIELDS) else { return };
+            if let Some(m) = parse_meta_event(&line) {
                 if let Some(id) = m.session_id {
                     file_session_id = id.clone();
                     meta.session_id = Some(id);
@@ -344,7 +366,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                 }
                 return;
             }
-            let Some(event) = parse_token_event(line) else { return };
+            let Some(event) = parse_token_event(&line) else { return };
 
             // Per-request usage: prefer the explicit last-usage block, otherwise
             // difference the running totals inside this file. A repeated
@@ -635,6 +657,14 @@ mod tests {
     }
 
     const TOKEN_LINE: &str = r#"{"timestamp":"2026-12-25T11:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1246731,"cached_input_tokens":1182976,"cache_write_input_tokens":0,"output_tokens":4934,"reasoning_output_tokens":921,"total_tokens":1251665},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":50,"reasoning_output_tokens":10,"total_tokens":1050}},"rate_limits":{"limit_id":"codex","plan_type":"plus","primary":{"used_percent":42.0,"window_minutes":300,"resets_at":1791495755},"secondary":{"used_percent":17.0,"window_minutes":10080,"resets_at":1791833135}}}}"#;
+
+    fn parse_token_event(line: &str) -> Option<CodexTokenEvent> {
+        super::parse_token_event(&parse_kept(line, ROLLOUT_FIELDS).ok()?)
+    }
+
+    fn parse_meta_event(line: &str) -> Option<CodexSessionMeta> {
+        super::parse_meta_event(&parse_kept(line, ROLLOUT_FIELDS).ok()?)
+    }
 
     #[test]
     fn parses_token_count_event_with_rate_limits() {

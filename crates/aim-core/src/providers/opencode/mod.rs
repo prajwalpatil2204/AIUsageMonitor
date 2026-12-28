@@ -35,6 +35,7 @@
 use crate::db::Database;
 use crate::error::{AimError, Result};
 use crate::providers::common::fsutil::{collect_files, WalkLimits};
+use crate::providers::common::json::{parse_kept, Keep};
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
 use crate::quota::{provider_reported_quota, unavailable_quota};
 use crate::types::*;
@@ -123,6 +124,20 @@ pub fn normalize_provider_id(raw: &str) -> String {
     };
     mapped.to_string()
 }
+
+/// The parts of a message payload that are used.
+const MESSAGE_FIELDS: Keep = Keep::Fields(&[
+    ("role", Keep::All),
+    ("type", Keep::All),
+    ("model", Keep::All),
+    ("modelID", Keep::All),
+    ("modelId", Keep::All),
+    ("providerID", Keep::All),
+    ("providerId", Keep::All),
+    ("cost", Keep::All),
+    ("tokens", Keep::All),
+    ("time", Keep::Fields(&[("created", Keep::All), ("completed", Keep::All)])),
+]);
 
 /// Parses an OpenCode message payload (the JSON in `session_message.data` or a
 /// legacy storage file) into a normalised record. Supports both the nested
@@ -519,6 +534,7 @@ pub fn latest_claude_limits(ctx: &CollectContext<'_>) -> Option<ClaudeLimitReadi
                     json_extract(data, '$.native.rateLimit.unifiedWindows')
              FROM session_message
              WHERE type = 'assistant' AND time_created >= ?1
+               AND instr(data, 'unifiedWindows') > 0
                AND json_extract(data, '$.model.providerID') = ?2
                AND json_type(data, '$.native.rateLimit.unifiedWindows') = 'object'
              ORDER BY time_created DESC LIMIT 1",
@@ -547,6 +563,28 @@ fn latest_free_limit(path: &Path, now: DateTime<Utc>) -> Option<FreeLimit> {
     let db = Database::open_read_only(path).ok()?;
     let conn = db.connection();
     let since = now.timestamp_millis() - FREE_LIMIT_LOOKBACK_DAYS * 86_400_000;
+    let mut stmt = conn
+        .prepare(
+            "SELECT time_created,
+                    CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
+                    CAST(json_extract(data, '$.error.retryAfterMs') AS INTEGER)
+             FROM session_message
+             WHERE type = 'assistant' AND time_created >= ?1
+               AND instr(data, 'provider.free-limit') > 0
+               AND json_extract(data, '$.error.type') = 'provider.free-limit'
+             ORDER BY time_created ASC",
+        )
+        .ok()?;
+    let hits: Vec<(i64, i64, Option<i64>)> = stmt
+        .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()?
+        .flatten()
+        .collect();
+    let last_hit_ms = hits.last()?.1;
+    let is_ahead = |hit: i64, retry: Option<i64>| retry.map(|r| hit + r).filter(|resets| *resets > now.timestamp_millis());
+    if !hits.iter().any(|(_, hit, retry)| is_ahead(*hit, *retry).is_some()) {
+        return Some(FreeLimit { last_hit_ms, active_until_ms: None });
+    }
     let last_success: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(time_created), 0) FROM session_message
@@ -558,30 +596,13 @@ fn latest_free_limit(path: &Path, now: DateTime<Utc>) -> Option<FreeLimit> {
             |r| r.get(0),
         )
         .ok()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT time_created,
-                    CAST(COALESCE(json_extract(data, '$.time.completed'), time_created) AS INTEGER),
-                    CAST(json_extract(data, '$.error.retryAfterMs') AS INTEGER)
-             FROM session_message
-             WHERE type = 'assistant' AND time_created >= ?1
-               AND json_extract(data, '$.error.type') = 'provider.free-limit'
-             ORDER BY time_created ASC",
-        )
-        .ok()?;
-    let hits: Vec<(i64, i64, Option<i64>)> = stmt
-        .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .ok()?
-        .flatten()
-        .collect();
     // Every further refusal computes the same reset time a second or so apart.
     // The first one is used, so the window (and its alert) stays the same.
     let active_until_ms = hits
         .iter()
         .filter(|(created, _, _)| *created > last_success)
-        .filter_map(|(_, hit, retry)| retry.map(|r| hit + r))
-        .find(|resets| *resets > now.timestamp_millis());
-    Some(FreeLimit { last_hit_ms: hits.last()?.1, active_until_ms })
+        .find_map(|(_, hit, retry)| is_ahead(*hit, *retry));
+    Some(FreeLimit { last_hit_ms, active_until_ms })
 }
 
 /// Turns the free-limit state into a quota window: 0% left while the limit is
@@ -713,7 +734,7 @@ pub fn read_database(
                     }
                 }
                 let Some(raw) = data else { continue };
-                let Ok(value) = serde_json::from_str::<Value>(&raw) else { continue };
+                let Ok(value) = parse_kept(&raw, MESSAGE_FIELDS) else { continue };
                 let raw_provider = raw_provider_id(&value);
                 let parsed = if has_type {
                     parse_assistant_payload(&value, &id, &session_id, time_created)
@@ -767,7 +788,7 @@ pub fn read_database(
                     max_seen_ms = max_seen_ms.max(t);
                 }
                 let Some(raw) = data else { continue };
-                let Ok(value) = serde_json::from_str::<Value>(&raw) else { continue };
+                let Ok(value) = parse_kept(&raw, MESSAGE_FIELDS) else { continue };
                 let raw_provider = raw_provider_id(&value);
                 let Some(parsed) = parse_message_data(&value, &id, &session_id, time_created) else { continue };
                 if skip_claude_agent && raw_provider.trim().eq_ignore_ascii_case(CLAUDE_AGENT_PROVIDER) {
@@ -869,7 +890,7 @@ fn read_legacy_storage(storage_root: &Path) -> Result<(Vec<OpenCodeMessage>, Has
             .unwrap_or("unknown")
             .to_string();
         let Ok(raw) = crate::providers::common::jsonl::read_text_bounded(&file, 4 * 1024 * 1024) else { continue };
-        let Ok(value) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Ok(value) = parse_kept(&raw, MESSAGE_FIELDS) else { continue };
         sessions.entry(session_id.clone()).or_default();
         if let Some(parsed) = parse_message_data(&value, &message_id, &session_id, None) {
             messages.push(parsed);
