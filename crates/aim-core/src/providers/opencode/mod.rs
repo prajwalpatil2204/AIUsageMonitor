@@ -646,7 +646,7 @@ pub fn read_database(
     path: &Path,
     ctx: &CollectContext<'_>,
 ) -> Result<(Vec<OpenCodeMessage>, HashMap<String, SessionMeta>, String, FileCursor)> {
-    let db = open_readonly(path)?;
+    let db = Database::open_read_only(path)?;
     let conn = db.connection();
 
     let has_table = |name: &str| -> bool {
@@ -830,42 +830,6 @@ pub fn read_database(
         "{} has no recognised OpenCode tables (session_message/message not found)",
         path.display()
     )))
-}
-
-/// Opens a SQLite database read-only, falling back to a temporary copy when the
-/// file cannot be opened directly (e.g. a read-only filesystem or a locked WAL).
-pub fn open_readonly(path: &Path) -> Result<Database> {
-    match Database::open_read_only(path) {
-        Ok(db) => {
-            // Force a tiny query so a lazily-detected failure is caught here.
-            match db.connection().query_row("SELECT 1", [], |r| r.get::<_, i64>(0)) {
-                Ok(_) => Ok(db),
-                Err(e) => {
-                    tracing::debug!(error = %e, "direct read-only open failed, trying a copy");
-                    copy_and_open(path)
-                }
-            }
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, "direct read-only open failed, trying a copy");
-            copy_and_open(path)
-        }
-    }
-}
-
-fn copy_and_open(path: &Path) -> Result<Database> {
-    let tmp_dir = std::env::temp_dir().join("tokenpulse");
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| AimError::io(tmp_dir.clone(), e))?;
-    let dest = tmp_dir.join(format!(
-        "opencode-snapshot-{}.db",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    {
-        let src = Database::open_read_only(path)?;
-        // VACUUM INTO produces a consistent snapshot including WAL contents.
-        src.connection().execute("VACUUM INTO ?1", [dest.display().to_string()])?;
-    }
-    Database::open_read_only(&dest)
 }
 
 /// Legacy pre-1.2 JSON storage: `storage/message/<sessionID>/<messageID>.json`.

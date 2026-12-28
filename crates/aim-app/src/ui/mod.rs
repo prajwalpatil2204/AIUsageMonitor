@@ -118,14 +118,6 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         .map_err(|e| PlatformError::Other(e.to_string()))?;
 
     let settings = state.settings();
-    // A fresh install starts with Windows (the default). Register it once;
-    // installs that already saved their settings keep their choice.
-    let fresh_install = state.db.lock().map(|db| !AppSettings::has_saved(&db)).unwrap_or(false);
-    if fresh_install && settings.start_with_windows {
-        if let Err(e) = win::set_autostart(true) {
-            tracing::warn!(error = %e, "could not register start with Windows");
-        }
-    }
     let ui = Rc::new(Ui {
         tray: Tray::new()?,
         main: RefCell::default(),

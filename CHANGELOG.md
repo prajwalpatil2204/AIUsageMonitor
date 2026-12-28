@@ -3,6 +3,23 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
+## [1.3.2] — Unreleased
+
+### Fixed
+
+- Upgrading from AI Usage Monitor keeps "Start with Windows". Version 1.3.1 lost
+  it; 1.3.2 adds it again if the setting is on.
+- Turning the app off in the Task Manager's list of startup apps stays that way.
+- If the data of AI Usage Monitor cannot be moved, for example because that app is
+  still running, TokenPulse says so instead of starting without any history.
+- A Claude Code status line that was set up before the rename keeps working.
+- A saved API key that Windows cannot decrypt at the moment stays in the file,
+  instead of being removed when another key is saved.
+
+### Changed
+
+- Newer version of the library for Windows functions.
+
 ## [1.3.1] — 2026-12-28
 
 ### Fixed

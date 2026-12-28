@@ -384,15 +384,19 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         .unwrap_or_else(|| ctx.env.claude_dir());
     let projects_dir = claude_dir.join("projects");
     let state_file = ctx.env.claude_state_file();
-    let bridge_dir = ctx.env.claude_bridge_dir();
+    // A status line set up before the rename writes to the old folder. The file
+    // that moved to the new one is not updated any more, so the newest counts.
+    let bridge_file = ctx.env.claude_bridge_dir().join(STATUSLINE_BRIDGE_FILE);
+    let legacy_file = ctx.env.legacy_claude_bridge_dir().map(|dir| dir.join(STATUSLINE_BRIDGE_FILE));
+    let written = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let bridge_file = legacy_file.filter(|old| written(old) > written(&bridge_file)).unwrap_or(bridge_file);
 
     sources.push(projects_dir.display().to_string());
     sources.push(state_file.display().to_string());
-    sources.push(bridge_dir.join(STATUSLINE_BRIDGE_FILE).display().to_string());
+    sources.push(bridge_file.display().to_string());
 
     let projects_exist = projects_dir.is_dir();
     let state_exists = state_file.is_file();
-    let bridge_file = bridge_dir.join(STATUSLINE_BRIDGE_FILE);
     let bridge_exists = bridge_file.is_file();
 
     if !projects_exist && !state_exists && !bridge_exists {
@@ -649,6 +653,8 @@ mod tests {
     use crate::settings::AppSettings;
     use chrono::TimeZone;
     use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use std::path::PathBuf;
 
     const SAMPLE: &str = r#"{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/home/dev/code/myapp","sessionId":"11111111-2222-3333-4444-555555555555","version":"2.0.14","gitBranch":"main","message":{"id":"msg_01ABC","type":"message","role":"assistant","model":"claude-opus-4-5-20251101","usage":{"input_tokens":1204,"output_tokens":892,"cache_creation_input_tokens":18340,"cache_read_input_tokens":96210,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":18340}}},"requestId":"req_01XYZ","type":"assistant","uuid":"u1","timestamp":"2026-12-25T10:00:00.000Z"}"#;
 
@@ -875,6 +881,30 @@ mod tests {
         // quota must be explicitly unavailable, not fabricated
         assert!(out.quotas.iter().all(|q| q.source == QuotaSource::Unavailable));
         assert!(out.quotas.iter().all(|q| q.used_percent.is_none()));
+    }
+
+    #[test]
+    fn a_status_line_from_before_the_rename_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = PathEnv::for_test(HostOs::Windows, dir.path().to_str().unwrap());
+        let write = |folder: PathBuf, percent: u32, age_secs: u64| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = std::fs::File::create(folder.join(STATUSLINE_BRIDGE_FILE)).unwrap();
+            write!(&file, r#"{{"rate_limits":{{"five_hour":{{"used_percentage":{percent}}}}}}}"#).unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs)).unwrap();
+        };
+        let used = || {
+            let settings = AppSettings::default();
+            let (http, secrets, cursors) = (MockHttpClient::new(), MemorySecretStore::new(), BTreeMap::new());
+            let out = ClaudeAdapter.collect(&ctx(&env, &settings, &http, &secrets, &cursors, Utc::now()));
+            out.quotas[0].used_percent
+        };
+        write(env.legacy_claude_bridge_dir().unwrap(), 40, 10);
+        assert_eq!(used(), Some(40.0));
+        write(env.claude_bridge_dir(), 30, 60);
+        assert_eq!(used(), Some(40.0));
+        write(env.claude_bridge_dir(), 50, 0);
+        assert_eq!(used(), Some(50.0));
     }
 
     #[test]
