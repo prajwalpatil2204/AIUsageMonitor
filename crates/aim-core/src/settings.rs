@@ -165,7 +165,7 @@ impl Default for AppSettings {
         AppSettings {
             refresh_interval_secs: DEFAULT_REFRESH_SECS,
             stale_after_secs: DEFAULT_STALE_AFTER_SECS,
-            start_with_windows: false,
+            start_with_windows: true,
             start_minimized: false,
             close_to_tray: true,
             theme: Theme::System,
@@ -186,6 +186,12 @@ impl Default for AppSettings {
 const SETTINGS_KEY: &str = "app.settings.v1";
 
 impl AppSettings {
+    /// True once settings have been saved at least once. A fresh install has
+    /// no row yet, so first-run defaults can apply without touching saved choices.
+    pub fn has_saved(db: &Database) -> bool {
+        matches!(db.get_setting(SETTINGS_KEY), Ok(Some(_)))
+    }
+
     /// Loads the settings. A missing value gets its default and keeps the others;
     /// a row that cannot be read at all never prevents startup.
     pub fn load(db: &Database) -> AppSettings {
@@ -235,6 +241,18 @@ impl AppSettings {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn start_with_windows_is_on_for_fresh_installs_only() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(!AppSettings::has_saved(&db));
+        assert!(AppSettings::load(&db).start_with_windows);
+        let mut s = AppSettings::load(&db);
+        s.start_with_windows = false;
+        s.save(&db).unwrap();
+        assert!(AppSettings::has_saved(&db));
+        assert!(!AppSettings::load(&db).start_with_windows);
+    }
     use super::*;
     use crate::db::Database;
 
