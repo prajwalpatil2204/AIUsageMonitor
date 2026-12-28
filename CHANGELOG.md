@@ -1,6 +1,36 @@
 # Changelog
 
-All notable changes to AI Usage Monitor are documented here.
+All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
+called AI Usage Monitor; the entries below keep that name.
+
+## [1.3.0] — 2026-12-28
+
+The app is now called TokenPulse. Existing data moves to the new folder on the
+first start, and the installer removes the old AI Usage Monitor install.
+
+### Added
+
+- A daily check for a newer version on GitHub. When one exists, a banner shows
+  it. Settings → General → Updates turns the check off.
+- "When will I run out?": an estimate, from recent pace, of whether a limit runs
+  out before it resets. It is marked as an estimate and only uses percentages the
+  provider reported.
+- The app starts with Windows by default on new installs. It starts in the tray.
+
+### Changed
+
+- Usage logs are read faster and with less memory. The taskbar is read less often
+  while the PC is idle.
+- Releases are built on GitHub, and each installer carries a build attestation
+  that shows where it was built.
+- The app is renamed to TokenPulse: new names for the app, the installer, the
+  executable (tokenpulse.exe), the data folder and the saved keys.
+
+### Fixed
+
+- Secure web requests failed in 1.2.1, so the OpenAI API and Cursor could not be
+  read. They work again.
+
 
 ## [1.2.1] — 2026-12-27
 

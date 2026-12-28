@@ -20,6 +20,14 @@ needs no administrator rights.
 The installer is not signed, so Windows may say "Windows protected your PC". Choose
 **More info**, then **Run anyway**. The release page lists the SHA-256 of the file.
 
+## Upgrading from AI Usage Monitor
+
+TokenPulse was called AI Usage Monitor until version 1.3.0. The installer removes
+the old install, and the app moves its data folder, database and saved API keys
+to the new names on first start. The Claude status-line bridge path changes with
+the name, so re-install it from Settings → Providers → Claude Code if Claude stops
+reporting.
+
 ## What it does
 
 - **Quota monitoring** — provider-reported quota windows (e.g. Claude 5-hour and
@@ -44,7 +52,8 @@ The installer is not signed, so Windows may say "Windows protected your PC". Cho
   how much of its fullest limit is used. A provider that does not report a limit
   gets an empty ring and the tokens used today, never a guessed percentage.
 - **Tray** — open the dashboard, toggle the overlay and the rings, refresh now, start-with-Windows,
-  and quit.
+  and quit. New installs start with Windows and open in the tray; Settings turns
+  that off.
 
 It is a native app without a browser engine: about 10 MB of memory in the tray,
 and about 15 MB with the dashboard open.
