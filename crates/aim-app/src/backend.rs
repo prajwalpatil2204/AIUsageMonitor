@@ -117,7 +117,7 @@ fn docs_url_for(provider_id: &str) -> Option<&'static str> {
         ProviderId::WINDSURF => Some("https://docs.windsurf.com/"),
         ProviderId::COPILOT => Some("https://docs.github.com/en/rest/billing/usage"),
         ProviderId::CUSTOM => Some("https://platform.openai.com/docs/api-reference/chat"),
-        _ => None,
+        other => providers::local::TOOLS.iter().find(|tool| tool.id == other).map(|tool| tool.docs_url),
     }
 }
 

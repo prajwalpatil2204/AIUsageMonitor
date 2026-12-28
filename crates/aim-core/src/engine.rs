@@ -235,6 +235,9 @@ impl<'a> Engine<'a> {
             folder(codex.join("archived_sessions"), ProviderId::OPENAI_CODEX, true),
         ];
         out.extend(opencode.into_iter().map(|dir| folder(dir, ProviderId::OPENCODE, false)));
+        for tool in crate::providers::local::TOOLS {
+            out.extend(tool.found_folders(&self.env).into_iter().map(|dir| folder(dir, tool.id, true)));
+        }
         out
     }
 
