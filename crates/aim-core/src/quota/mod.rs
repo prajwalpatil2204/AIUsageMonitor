@@ -169,7 +169,8 @@ pub fn most_room<'a>(blocks: impl IntoIterator<Item = &'a ProviderQuotaBlock>) -
     (rooms.len() > 1 && best.1 >= 1.0).then_some(best)
 }
 
-/// Builds the overlay/dashboard view out of stored quota records.pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after_secs: i64) -> QuotaOverview {
+/// Builds the overlay/dashboard view out of stored quota records.
+pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after_secs: i64) -> QuotaOverview {
     let mut evaluated: Vec<EvaluatedQuota> = records
         .into_iter()
         .map(|r| evaluate_record(r, now, stale_after_secs))
