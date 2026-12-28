@@ -372,7 +372,7 @@ fn ring(b: &ProviderQuotaBlock, tokens_today: i64, now: DateTime<Utc>) -> Ring {
 }
 
 /// Every limit of a provider in a few words, for the info box of its ring.
-pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, now: DateTime<Utc>) -> Vec<Fact> {
+pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, pace: Option<i64>, now: DateTime<Utc>) -> Vec<Fact> {
     let mut lines: Vec<Fact> = b
         .quotas
         .iter()
@@ -391,6 +391,9 @@ pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, now: DateTime<Utc
         .collect();
     if let Some(tokens) = tokens_today {
         lines.push(fact("Used today", format!("{} tokens", f::tokens(tokens))));
+    }
+    if let Some(tokens) = pace {
+        lines.push(fact("Right now", format!("{} tokens per minute", f::tokens(tokens))));
     }
     lines
 }
@@ -1058,6 +1061,8 @@ pub fn notification_table(list: &[NotificationRow], pages: &Pages) -> Table {
         let (label, tone) = match n.kind.as_str() {
             "threshold" => ("Limit warning", Tone::Warn),
             "runs-out" => ("May run out", Tone::Warn),
+            "unusual-use" => ("Unusual use", Tone::Warn),
+            "weekly-summary" => ("Weekly summary", Tone::Info),
             "quota-reset" => ("Reset", Tone::Info),
             "collection-failure" => ("Read failed", Tone::Danger),
             "provider-disconnected" => ("Disconnected", Tone::Danger),
@@ -1210,7 +1215,7 @@ mod tests {
             has_provider_reported_data: true,
             availability_note: None,
         };
-        let labels: Vec<String> = hint(&block, None, now).iter().map(|l| l.label.to_string()).collect();
+        let labels: Vec<String> = hint(&block, None, None, now).iter().map(|l| l.label.to_string()).collect();
         assert_eq!(labels, ["5-hour limit", "At this pace", "Weekly"]);
         assert!(ring(&block, 0, now).label.contains("may run out in ~1h 20m"));
     }
@@ -1274,8 +1279,9 @@ mod tests {
 
         let free = block(vec![record("Weekly", Some(80.0), ok, at), record("Free models", None, Availability::Unavailable, at)]);
         let lines: Vec<String> =
-            hint(&free, Some(1_500), context().now).iter().map(|l| format!("{}: {}", l.label, l.value)).collect();
-        assert_eq!(lines, ["Weekly: 20% left, resets in 3h 12m", "Free models: Not available", "Used today: 1.5K tokens"]);
+            hint(&free, Some(1_500), Some(12_000), context().now).iter().map(|l| format!("{}: {}", l.label, l.value)).collect();
+        assert_eq!(lines[..3], ["Weekly: 20% left, resets in 3h 12m", "Free models: Not available", "Used today: 1.5K tokens"]);
+        assert_eq!(lines[3..], ["Right now: 12K tokens per minute"]);
 
         let full = ring_of(vec![record("Free models", Some(100.0), ok, at)]);
         assert_eq!((full.value.as_str(), full.sub.as_str(), full.tone), ("100", "back in 3h 12m", Tone::Danger));

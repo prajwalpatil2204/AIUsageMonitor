@@ -605,8 +605,10 @@ pub fn ensure_default_alerts(db: &Database, thresholds: &[f64]) -> Result<()> {
         .query_row("SELECT COUNT(*) FROM alert_configurations", [], |r| r.get(0))?;
     let now = now_utc();
     let mut map: BTreeMap<String, (AlertKind, Option<f64>)> = BTreeMap::new();
-    // Newer than the others, so existing installs get it too.
-    map.insert("runs-out".into(), (AlertKind::RunsOut, None));
+    // Newer than the others, so existing installs get them too.
+    for kind in [AlertKind::RunsOut, AlertKind::UnusualUse, AlertKind::WeeklySummary] {
+        map.insert(kind.as_str().into(), (kind, None));
+    }
     if count == 0 {
         for t in thresholds {
             map.insert(format!("threshold-{t}"), (AlertKind::Threshold, Some(*t)));
