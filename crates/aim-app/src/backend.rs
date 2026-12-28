@@ -518,7 +518,7 @@ pub fn export_data(state: &AppState, format: &str) -> CmdResult<String> {
             let notifications = queries::recent_notifications(&db, 500).map_err(|e| e.to_string())?;
             let payload = serde_json::json!({
                 "exportedAt": aim_core::util_time::now_utc(),
-                "app": "AI Usage Monitor",
+                "app": "TokenPulse",
                 "appVersion": aim_core::APP_VERSION,
                 "totals": totals,
                 "byModel": by_model,

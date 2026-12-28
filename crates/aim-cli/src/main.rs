@@ -1,4 +1,4 @@
-//! `aim-cli` — headless companion to the AI Usage Monitor desktop app.
+//! `aim-cli` — headless companion to the TokenPulse desktop app.
 //!
 //! It uses exactly the same engine (`aim-core`) as the GUI, which makes it a
 //! portable diagnostic and automation tool: scheduled tasks, scripted exports,
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 fn print_help() {
     println!(
-        "AI Usage Monitor CLI v{APP_VERSION}
+        "TokenPulse CLI v{APP_VERSION}
 
 USAGE:
     aim-cli <COMMAND> [OPTIONS]
@@ -39,7 +39,7 @@ COMMANDS:
     providers                                      List built-in provider integrations
     help                                           Show this help
 
-All commands are read-only with respect to provider data: AI Usage Monitor never
+All commands are read-only with respect to provider data: TokenPulse never
 writes to Claude Code, Codex or OpenCode files or configuration."
     );
 }
@@ -47,7 +47,7 @@ writes to Claude Code, Codex or OpenCode files or configuration."
 fn open_db(env: &PathEnv) -> Result<Database, String> {
     let dir = env.app_data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let path = dir.join("ai-usage-monitor.db");
+    let path = dir.join("tokenpulse.db");
     Database::open(&path).map_err(|e| format!("cannot open database: {e}"))
 }
 
@@ -438,7 +438,7 @@ fn cmd_paths(env: &PathEnv, settings: &AppSettings) -> i32 {
     for (i, d) in env.windsurf_dirs().into_iter().enumerate() {
         probes.push((if i == 0 { "Windsurf data dir" } else { "Windsurf data dir (alt)" }, d));
     }
-    println!("Provider data locations inspected by AI Usage Monitor (read-only):");
+    println!("Provider data locations inspected by TokenPulse (read-only):");
     for (label, path) in probes {
         println!("  {:<28} {:<70} {}", label, path.display(), if path.exists() { "found" } else { "not found" });
     }
@@ -452,7 +452,7 @@ fn cmd_paths(env: &PathEnv, settings: &AppSettings) -> i32 {
 }
 
 fn cmd_doctor(env: &PathEnv, db: &Database, settings: &AppSettings) -> i32 {
-    println!("AI Usage Monitor {APP_VERSION} — diagnostics");
+    println!("TokenPulse {APP_VERSION} — diagnostics");
     println!("  host os:            {:?}", env.os);
     println!("  home:               {}", env.home.display());
     println!("  app data dir:       {}", env.app_data_dir().display());

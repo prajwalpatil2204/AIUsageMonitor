@@ -638,7 +638,7 @@ export component SettingsPage inherits VerticalLayout {
             preferred-width: 0px;
             for card in root.view.right: SettingCardView { card: card; }
             if App.settings-section == 6: Card {
-                Heading { title: App.author == "" ? "" : "Developed by " + App.author; subtitle: "AI Usage Monitor " + App.version + ", MIT License. The interface is drawn with Slint."; }
+                Heading { title: App.author == "" ? "" : "Developed by " + App.author; subtitle: "TokenPulse " + App.version + ", MIT License. The interface is drawn with Slint."; }
                 HorizontalLayout { alignment: start; AboutSlint { width: 180px; height: 90px; } }
             }
         }

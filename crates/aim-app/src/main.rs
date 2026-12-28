@@ -1,4 +1,4 @@
-//! AI Usage Monitor: native Windows desktop app by Prajwal Patil.
+//! TokenPulse: native Windows desktop app by Prajwal Patil.
 //!
 //! A thin shell around `aim-core`: it owns the database handle, the background
 //! collection, the tray icon, the overlay and the dashboard. All numbers come
@@ -7,7 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
-compile_error!("AI Usage Monitor is a Windows app; use the aim-cli crate on other systems.");
+compile_error!("TokenPulse is a Windows app; use the aim-cli crate on other systems.");
 
 mod backend;
 mod charts;
@@ -29,6 +29,8 @@ static STARTUP_LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 fn main() {
     let env = PathEnv::from_process();
+    // Move data from the pre-rename "AIUsageMonitor" folders, if any.
+    env.migrate_legacy_dirs();
     let app_data_dir = env.app_data_dir();
     let _ = std::fs::create_dir_all(&app_data_dir);
     let _ = STARTUP_LOG.set(app_data_dir.join("startup.log"));
@@ -57,9 +59,15 @@ fn main() {
 
 fn run(env: PathEnv, app_data_dir: &Path) -> Result<(), String> {
     let log_path = aim_core::logging::init_logging(app_data_dir, "info", false);
-    let db_path = app_data_dir.join("ai-usage-monitor.db");
+    let db_path = app_data_dir.join("tokenpulse.db");
     let db = Database::open(&db_path).map_err(|e| format!("Could not open the database {}: {e}", db_path.display()))?;
     db.migrate().map_err(|e| format!("Could not update the database: {e}"))?;
+    // Saved keys moved to the new name with the rename; move them once.
+    match aim_core::security::migrate_legacy_secret_refs(&*aim_core::security::default_secret_store(app_data_dir)) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(moved = n, "moved saved keys to the new names"),
+        Err(e) => tracing::warn!(error = %e, "could not move saved keys to the new names"),
+    }
 
     win::register_notifications(app_data_dir, ui::request_show);
     let state = Arc::new(AppState {

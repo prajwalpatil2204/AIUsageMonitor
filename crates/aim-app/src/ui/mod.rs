@@ -162,7 +162,7 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         ui.open_main(None);
     } else if !autostarted {
         // Tell the user where the app went.
-        let _ = win::toast("AI Usage Monitor is running", "Click its icon in the tray to open the dashboard.");
+        let _ = win::toast("TokenPulse is running", "Click its icon in the tray to open the dashboard.");
     }
     start_background_workers(&state);
 

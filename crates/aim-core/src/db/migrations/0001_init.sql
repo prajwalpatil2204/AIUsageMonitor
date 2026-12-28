@@ -1,4 +1,4 @@
--- AI Usage Monitor — initial schema (migration 0001).
+-- TokenPulse — initial schema (migration 0001).
 -- All timestamps are RFC3339 UTC strings; the UI converts to local time.
 
 CREATE TABLE IF NOT EXISTS providers (
