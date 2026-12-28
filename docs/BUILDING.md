@@ -50,12 +50,12 @@ request and offers the exe and the installer as artifacts.
 
 ## Releasing
 
-Push a tag with the version, such as `v1.2.2`. GitHub Actions then tests and
+Push a tag with the version, such as `v1.3.0`. GitHub Actions then tests and
 builds that version, attests the installer and puts it in a draft release, ready
 to be published. This checks where a downloaded installer was built:
 
 ```bash
-gh attestation verify TokenPulse_1.2.2_x64-setup.exe -R prajwalpatil2204/TokenPulse
+gh attestation verify TokenPulse_1.3.0_x64-setup.exe -R prajwalpatil2204/TokenPulse
 ```
 
 ## Icons
