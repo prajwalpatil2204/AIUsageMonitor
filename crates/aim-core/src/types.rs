@@ -487,6 +487,7 @@ pub struct DiscoveredModel {
 #[serde(rename_all = "kebab-case")]
 pub enum AlertKind {
     Threshold,
+    RunsOut,
     QuotaReset,
     ProviderDisconnected,
     CollectionFailure,
@@ -497,6 +498,7 @@ impl AlertKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             AlertKind::Threshold => "threshold",
+            AlertKind::RunsOut => "runs-out",
             AlertKind::QuotaReset => "quota-reset",
             AlertKind::ProviderDisconnected => "provider-disconnected",
             AlertKind::CollectionFailure => "collection-failure",
@@ -506,6 +508,7 @@ impl AlertKind {
     pub fn parse(s: &str) -> AlertKind {
         match s {
             "threshold" => AlertKind::Threshold,
+            "runs-out" => AlertKind::RunsOut,
             "quota-reset" => AlertKind::QuotaReset,
             "provider-disconnected" => AlertKind::ProviderDisconnected,
             "collection-failure" => AlertKind::CollectionFailure,
