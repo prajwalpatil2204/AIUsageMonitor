@@ -23,17 +23,7 @@ pub fn number(n: i64) -> String {
 }
 
 /// Compact token counts: 950, 1.2K, 12K, 3.10M, 12.4M, 1.20B.
-pub fn tokens(n: i64) -> String {
-    let v = n as f64;
-    match n.unsigned_abs() {
-        0..=999 => n.to_string(),
-        1_000..=9_999 => format!("{:.1}K", v / 1e3),
-        10_000..=999_999 => format!("{:.0}K", v / 1e3),
-        1_000_000..=9_999_999 => format!("{:.2}M", v / 1e6),
-        10_000_000..=999_999_999 => format!("{:.1}M", v / 1e6),
-        _ => format!("{:.2}B", v / 1e9),
-    }
-}
+pub use aim_core::usage::short_tokens as tokens;
 
 pub fn usd(n: f64) -> String {
     if !n.is_finite() {

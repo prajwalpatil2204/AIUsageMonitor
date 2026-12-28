@@ -168,6 +168,8 @@ impl<'a> Engine<'a> {
             rows.iter().find(|r| r.kind == kind.as_str()).map(|r| r.enabled).unwrap_or(fallback)
         };
         effective.notify_on_run_out = enabled(AlertKind::RunsOut, effective.notify_on_run_out);
+        effective.notify_on_unusual_use = enabled(AlertKind::UnusualUse, effective.notify_on_unusual_use);
+        effective.notify_weekly_summary = enabled(AlertKind::WeeklySummary, effective.notify_weekly_summary);
         effective.notify_on_reset = enabled(AlertKind::QuotaReset, effective.notify_on_reset);
         effective.notify_on_disconnect = enabled(AlertKind::ProviderDisconnected, effective.notify_on_disconnect);
         effective.notify_on_collection_failure =
@@ -302,6 +304,7 @@ impl<'a> Engine<'a> {
         all_pending.extend(notifications::run_out_notifications(&evaluated, &rules, &name_of, now));
         all_pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
         all_pending.extend(notifications::stale_notification(&evaluated, &rules, &name_of));
+        all_pending.extend(notifications::usage_notifications(self.db, &rules, now.with_timezone(&chrono::Local))?);
         for outcome in &outcomes {
             if let Some(err) = &outcome.error {
                 if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &rules, &name_of) {

@@ -9,6 +9,10 @@
 //! The engine itself is pure and unit-tested; delivery (Windows toast) happens
 //! in the desktop layer, which also marks the notification as delivered.
 
+mod usage;
+
+pub use usage::usage_notifications;
+
 use crate::db::repo::ResetEvent;
 use crate::db::Database;
 use crate::error::Result;

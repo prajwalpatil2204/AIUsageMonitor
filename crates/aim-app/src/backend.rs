@@ -319,6 +319,19 @@ pub fn get_tokens_today(state: &AppState, overview: &QuotaOverview) -> CmdResult
         .collect()
 }
 
+/// Tokens per minute of each provider that is in use at the moment.
+pub fn get_pace(state: &AppState, overview: &QuotaOverview) -> CmdResult<HashMap<String, i64>> {
+    let db = lock(state)?;
+    let mut pace = HashMap::new();
+    for p in &overview.providers {
+        let tokens = map_err(usage::tokens_per_minute(&db, &p.provider_id))?;
+        if tokens > 0 {
+            pace.insert(p.provider_id.clone(), tokens);
+        }
+    }
+    Ok(pace)
+}
+
 pub fn get_session_detail(state: &AppState, session_id: String) -> CmdResult<SessionDetail> {
     let db = lock(state)?;
     map_err(usage::session_detail(&db, &session_id))

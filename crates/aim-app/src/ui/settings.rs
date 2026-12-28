@@ -8,7 +8,7 @@ use crate::format as f;
 use aim_core::db::repo::queries::{AlertConfigRow, SyncHistoryRow};
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
-use aim_core::settings::{AppSettings, MonitorPreference, OverlayAnchor, TaskbarPosition};
+use aim_core::settings::{AppSettings, MonitorPreference, OverlayAnchor, OverlayShortcut, TaskbarPosition};
 use aim_core::types::{AlertKind, Theme};
 use slint::ModelRc;
 
@@ -25,6 +25,13 @@ const ANCHORS: [(OverlayAnchor, &str); 3] = [
 ];
 const MONITORS: [(MonitorPreference, &str); 2] =
     [(MonitorPreference::Primary, "Main monitor"), (MonitorPreference::FollowCursor, "Monitor with the pointer")];
+
+const SHORTCUTS: [(OverlayShortcut, &str); 4] = [
+    (OverlayShortcut::Off, "None"),
+    (OverlayShortcut::CtrlAltU, "Ctrl + Alt + U"),
+    (OverlayShortcut::CtrlShiftU, "Ctrl + Shift + U"),
+    (OverlayShortcut::AltShiftU, "Alt + Shift + U"),
+];
 
 const RING_POSITIONS: [(TaskbarPosition, &str); 2] =
     [(TaskbarPosition::Auto, "Automatic, where there is room"), (TaskbarPosition::NearClock, "Next to the clock")];
@@ -175,6 +182,7 @@ fn overlay(s: &AppSettings, extra: &Extra) -> Columns {
         "A small panel above the taskbar.",
         vec![
             toggle("overlay", "Show the overlay", "", o.enabled),
+            choice("shortcut", "Keys to show or hide it", &SHORTCUTS, o.shortcut),
             toggle("compact", "Compact", "One line for each limit.", o.compact),
             toggle("topmost", "Keep above other windows", "", o.always_on_top),
             choice("anchor", "Position", &ANCHORS, o.anchor),
@@ -320,6 +328,8 @@ pub fn alert_rows(rules: &[AlertConfigRow]) -> (ModelRc<SettingRow>, ModelRc<Set
             let (label, description) = match AlertKind::parse(&r.kind) {
                 AlertKind::Threshold => return None,
                 AlertKind::RunsOut => ("A limit may run out before it resets", "Estimated from your recent pace."),
+                AlertKind::UnusualUse => ("Far more tokens than usual", "Compared with your last two weeks."),
+                AlertKind::WeeklySummary => ("Summary of last week", "On Monday morning."),
                 AlertKind::QuotaReset => ("A limit resets", "You can use the full amount again."),
                 AlertKind::ProviderDisconnected => ("A tool cannot be read any more", ""),
                 AlertKind::CollectionFailure => ("Reading a tool fails", ""),
@@ -381,6 +391,7 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
         ("close-to-tray", On(on)) => s.close_to_tray = *on,
         ("theme", Choice(i)) => s.theme = THEMES[*i].0,
         ("overlay", On(on)) => s.overlay.enabled = *on,
+        ("shortcut", Choice(i)) => s.overlay.shortcut = SHORTCUTS[*i].0,
         ("compact", On(on)) => s.overlay.compact = *on,
         ("topmost", On(on)) => s.overlay.always_on_top = *on,
         ("anchor", Choice(i)) => s.overlay.anchor = ANCHORS[*i].0,

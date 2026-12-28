@@ -488,6 +488,8 @@ pub struct DiscoveredModel {
 pub enum AlertKind {
     Threshold,
     RunsOut,
+    UnusualUse,
+    WeeklySummary,
     QuotaReset,
     ProviderDisconnected,
     CollectionFailure,
@@ -499,6 +501,8 @@ impl AlertKind {
         match self {
             AlertKind::Threshold => "threshold",
             AlertKind::RunsOut => "runs-out",
+            AlertKind::UnusualUse => "unusual-use",
+            AlertKind::WeeklySummary => "weekly-summary",
             AlertKind::QuotaReset => "quota-reset",
             AlertKind::ProviderDisconnected => "provider-disconnected",
             AlertKind::CollectionFailure => "collection-failure",
@@ -509,6 +513,8 @@ impl AlertKind {
         match s {
             "threshold" => AlertKind::Threshold,
             "runs-out" => AlertKind::RunsOut,
+            "unusual-use" => AlertKind::UnusualUse,
+            "weekly-summary" => AlertKind::WeeklySummary,
             "quota-reset" => AlertKind::QuotaReset,
             "provider-disconnected" => AlertKind::ProviderDisconnected,
             "collection-failure" => AlertKind::CollectionFailure,
