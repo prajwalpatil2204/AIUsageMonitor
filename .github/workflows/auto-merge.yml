@@ -14,7 +14,7 @@ jobs:
     # Slint draws every window, and no test looks at them: check those by hand.
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]'
-      && github.repository == 'prajwalpatil2204/AIUsageMonitor'
+      && github.repository == 'prajwalpatil2204/TokenPulse'
       && !contains(github.head_ref, 'slint')
     runs-on: ubuntu-latest
     steps:

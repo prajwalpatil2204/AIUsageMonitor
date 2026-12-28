@@ -134,7 +134,7 @@ pub fn disconnect_notification(provider_id: &str, was_active: bool, is_available
         kind: AlertKind::ProviderDisconnected,
         threshold: None,
         title: format!("{name} disconnected"),
-        body: format!("AI Usage Monitor can no longer read usage data from {name}. Existing history is kept."),
+        body: format!("TokenPulse can no longer read usage data from {name}. Existing history is kept."),
     })
 }
 

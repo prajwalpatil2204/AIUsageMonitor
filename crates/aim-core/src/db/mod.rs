@@ -202,7 +202,7 @@ impl Database {
                 |r| r.get(0),
             )?;
             if !found {
-                return Err(AimError::InvalidData("this file is not a backup of AI Usage Monitor".into()));
+                return Err(AimError::InvalidData("this file is not a backup of TokenPulse".into()));
             }
         }
         let version: i64 =

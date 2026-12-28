@@ -1,6 +1,6 @@
 # Privacy
 
-AI Usage Monitor is local-first. Concretely:
+TokenPulse is local-first. Concretely:
 
 **Reads (your machine only)**
 
@@ -9,10 +9,10 @@ AI Usage Monitor is local-first. Concretely:
 
 **Writes (your machine only)**
 
-- `%LOCALAPPDATA%\AIUsageMonitor\ai-usage-monitor.db` — all collected usage and settings.
-- `%LOCALAPPDATA%\AIUsageMonitor\secrets.dpapi` — API keys, encrypted with DPAPI in
+- `%LOCALAPPDATA%\TokenPulse\ai-usage-monitor.db` — all collected usage and settings.
+- `%LOCALAPPDATA%\TokenPulse\secrets.dpapi` — API keys, encrypted with DPAPI in
   the user's scope. The database itself only stores a non-secret reference key.
-- `%LOCALAPPDATA%\AIUsageMonitor\logs\` — rolling, redacted log files.
+- `%LOCALAPPDATA%\TokenPulse\logs\` — rolling, redacted log files.
 
 **Network**
 

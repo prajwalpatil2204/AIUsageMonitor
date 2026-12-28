@@ -37,7 +37,7 @@ use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
 pub const APP_NAME: &str = aim_core::APP_NAME;
 /// Identifies the app to Windows notifications.
-const APP_USER_MODEL_ID: &str = "PrajwalPatil.AIUsageMonitor";
+const APP_USER_MODEL_ID: &str = "PrajwalPatil.TokenPulse";
 /// Passed by the autostart entry so the app starts in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
@@ -145,8 +145,8 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
 // Single instance
 // ---------------------------------------------------------------------------
 
-const INSTANCE_MUTEX: PCWSTR = w!("Local\\AIUsageMonitor.Instance");
-const SHOW_EVENT: PCWSTR = w!("Local\\AIUsageMonitor.Show");
+const INSTANCE_MUTEX: PCWSTR = w!("Local\\TokenPulse.Instance");
+const SHOW_EVENT: PCWSTR = w!("Local\\TokenPulse.Show");
 
 /// Returns false when the app already runs; that instance is asked to show its
 /// window. Otherwise `on_show` is called whenever a later start asks for it.

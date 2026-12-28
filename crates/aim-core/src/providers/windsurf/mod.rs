@@ -14,7 +14,7 @@
 //!   or the user has an enterprise endpoint — enabling it is a configuration
 //!   change, not a rewrite.
 //!
-//! AI Usage Monitor does not call Windsurf's private editor endpoints with your
+//! TokenPulse does not call Windsurf's private editor endpoints with your
 //! session token and does not scrape the dashboard.
 
 use crate::providers::{CollectContext, ProviderAdapter};
@@ -134,7 +134,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
         sources,
         state: Some(IntegrationState::Blocked),
         message: Some(
-            "Windsurf is installed, but Windsurf publishes no public API for plan quota or per-request usage. Your daily/weekly allowance is visible in Windsurf → Settings → Plan Info. AI Usage Monitor will show it automatically if Windsurf publishes an official endpoint, or if you configure an enterprise endpoint URL here."
+            "Windsurf is installed, but Windsurf publishes no public API for plan quota or per-request usage. Your daily/weekly allowance is visible in Windsurf → Settings → Plan Info. TokenPulse will show it automatically if Windsurf publishes an official endpoint, or if you configure an enterprise endpoint URL here."
                 .into(),
         ),
         capabilities: caps,
@@ -144,7 +144,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
             Some(TOOL_ID),
             "Daily / weekly quota",
             WindowType::Daily,
-            "Windsurf does not expose plan quota through a public API. AI Usage Monitor does not scrape the dashboard and does not estimate a percentage.",
+            "Windsurf does not expose plan quota through a public API. TokenPulse does not scrape the dashboard and does not estimate a percentage.",
             now,
         )],
         ..Default::default()
