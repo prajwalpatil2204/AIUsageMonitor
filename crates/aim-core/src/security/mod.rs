@@ -78,7 +78,6 @@ pub fn default_secret_store(app_data_dir: &std::path::Path) -> Box<dyn SecretSto
 /// Moves each one to the current name, once, and removes the old entry.
 /// Returns how many keys were moved.
 pub fn migrate_legacy_secret_refs(store: &dyn SecretStore) -> crate::error::Result<usize> {
-    use crate::providers::ProviderAdapter as _;
     let mut ids: Vec<&'static str> = crate::providers::registry().iter().map(|a| a.id()).collect();
     ids.push(crate::types::ProviderId::CUSTOM);
     let mut moved = 0;
