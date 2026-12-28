@@ -553,10 +553,9 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    Ok(rows
-        .flatten()
-        .any(|name| name.eq_ignore_ascii_case(column)))
+    let mut names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    let found = names.any(|name| name.is_ok_and(|name| name.eq_ignore_ascii_case(column)));
+    Ok(found)
 }
 
 fn read_generations(conn: &Connection) -> Result<Vec<(Option<i64>, GenMetadata)>> {
