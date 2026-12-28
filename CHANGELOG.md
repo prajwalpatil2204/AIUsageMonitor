@@ -15,6 +15,7 @@ called AI Usage Monitor; the entries below keep that name.
 - A Claude Code status line that was set up before the rename keeps working.
 - A saved API key that Windows cannot decrypt at the moment stays in the file,
   instead of being removed when another key is saved.
+- The switch "Tell me about new versions" shows its new value after a click.
 
 ### Changed
 
