@@ -125,11 +125,11 @@ impl RawUsage {
     /// Increase from an earlier cumulative snapshot, per bucket.
     fn increase_over(self, earlier: Self) -> Self {
         Self {
-            input_tokens: self.input_tokens.saturating_sub(earlier.input_tokens),
-            output: self.output.saturating_sub(earlier.output),
-            cache_read: self.cache_read.saturating_sub(earlier.cache_read),
-            cache_write: self.cache_write.saturating_sub(earlier.cache_write),
-            reasoning: self.reasoning.saturating_sub(earlier.reasoning),
+            input_tokens: (self.input_tokens - earlier.input_tokens).max(0),
+            output: (self.output - earlier.output).max(0),
+            cache_read: (self.cache_read - earlier.cache_read).max(0),
+            cache_write: (self.cache_write - earlier.cache_write).max(0),
+            reasoning: (self.reasoning - earlier.reasoning).max(0),
         }
     }
 
@@ -145,7 +145,7 @@ impl RawUsage {
     /// Builds stored counts: `input` without cache, `output` with reasoning.
     fn to_counts(self) -> TokenCounts {
         TokenCounts {
-            input: self.input_tokens.saturating_sub(self.cache_read).saturating_sub(self.cache_write),
+            input: (self.input_tokens - self.cache_read - self.cache_write).max(0),
             output: self.output,
             cache_read: self.cache_read,
             cache_write: self.cache_write,
