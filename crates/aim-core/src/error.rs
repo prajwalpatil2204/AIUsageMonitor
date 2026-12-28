@@ -1,4 +1,4 @@
-//! Error types for the AI Usage Monitor core engine.
+//! Error types for the TokenPulse core engine.
 //!
 //! Every fallible operation in the core returns [`AimError`]. Provider
 //! collectors never panic on malformed data: unreadable files, unexpected JSON

@@ -11,9 +11,9 @@ use crate::APP_VERSION;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-const LATEST_RELEASE: &str = "https://api.github.com/repos/prajwalpatil2204/AIUsageMonitor/releases/latest";
+const LATEST_RELEASE: &str = "https://api.github.com/repos/prajwalpatil2204/TokenPulse/releases/latest";
 /// Where the user gets the installer.
-pub const DOWNLOAD_PAGE: &str = "https://github.com/prajwalpatil2204/AIUsageMonitor/releases/latest";
+pub const DOWNLOAD_PAGE: &str = "https://github.com/prajwalpatil2204/TokenPulse/releases/latest";
 
 const CHECK_EVERY: Duration = Duration::days(1);
 /// After a failure, for example without an internet connection.
@@ -75,7 +75,7 @@ fn latest_version(http: &dyn HttpClient) -> Result<String> {
         tag_name: String,
     }
     // GitHub refuses requests without a user agent.
-    let response = http.get(LATEST_RELEASE, &[("User-Agent", "AIUsageMonitor")])?;
+    let response = http.get(LATEST_RELEASE, &[("User-Agent", "TokenPulse")])?;
     if !response.is_success() {
         return Err(AimError::HttpStatus { status: response.status, url: LATEST_RELEASE.into() });
     }

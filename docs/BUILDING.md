@@ -6,8 +6,8 @@ llvm-mingw.
 
 ```powershell
 cargo test --workspace
-cargo run -p ai-usage-monitor              # debug build with a console
-cargo build --release -p ai-usage-monitor  # target/release/ai-usage-monitor.exe
+cargo run -p tokenpulse              # debug build with a console
+cargo build --release -p tokenpulse  # target/release/tokenpulse.exe
 ```
 
 The interface is compiled from `crates/aim-app/ui/*.slint` by `build.rs`.
@@ -17,7 +17,7 @@ one copy of the app runs at a time, so close the installed one first:
 
 ```powershell
 $env:AIM_DATA_DIR = "C:\Temp\aim-test"
-cargo run -p ai-usage-monitor
+cargo run -p tokenpulse
 ```
 
 ## Core and CLI
@@ -55,7 +55,7 @@ builds that version, attests the installer and puts it in a draft release, ready
 to be published. This checks where a downloaded installer was built:
 
 ```bash
-gh attestation verify AIUsageMonitor_1.2.2_x64-setup.exe -R prajwalpatil2204/AIUsageMonitor
+gh attestation verify TokenPulse_1.2.2_x64-setup.exe -R prajwalpatil2204/TokenPulse
 ```
 
 ## Icons

@@ -1,6 +1,6 @@
 # Architecture
 
-AI Usage Monitor is a native Windows app written in Rust. Everything that reads
+TokenPulse is a native Windows app written in Rust. Everything that reads
 data, computes costs or decides what a limit means lives in **aim-core** and is
 unit-tested there. **aim-app** draws the result and connects it to Windows.
 
@@ -91,8 +91,8 @@ Rules that keep it small and responsive:
 ## Storage layout (per user)
 
 ```
-%LOCALAPPDATA%\AIUsageMonitor\
-  ai-usage-monitor.db   usage, sessions, models, limits, settings, alerts, history
+%LOCALAPPDATA%\TokenPulse\
+  tokenpulse.db   usage, sessions, models, limits, settings, alerts, history
   logs\                 rolling log, redacted
   secrets.dpapi         API keys, encrypted by Windows
   startup.log           start-up problems, written even when logging fails
@@ -105,7 +105,7 @@ forever) and applied after each collection pass. `backup_database` /
 ## Security
 
 - Secrets (API keys) are stored **only** DPAPI-encrypted in `secrets.dpapi`;
-  the database stores `ai-usage-monitor/<provider>` references.
+  the database stores `tokenpulse/<provider>` references.
 - Log lines and JSON blobs pass through redaction (bearer tokens, `sk-`,
   `ghp_`, `api_key=`, JSON credential fields) before hitting disk.
 - Outbound HTTP is limited to the endpoints each provider documents (OpenRouter,

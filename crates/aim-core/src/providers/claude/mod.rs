@@ -633,7 +633,7 @@ pub fn statusline_bridge_snippet(bridge_path: &Path) -> String {
         Some(idx) if idx > 0 => &full[..idx],
         _ => ".",
     };
-    let command = format!("mkdir -p '{dir}' && cat > '{full}' && echo AI Usage Monitor");
+    let command = format!("mkdir -p '{dir}' && cat > '{full}' && echo TokenPulse");
     let quoted = serde_json::to_string(&command).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         "{{\n  \"statusLine\": {{\n    \"type\": \"command\",\n    \"command\": {quoted},\n    \"padding\": 0\n  }}\n}}"
@@ -906,14 +906,14 @@ mod tests {
 
     #[test]
     fn statusline_snippet_is_valid_json_with_forward_slashes_and_mkdir() {
-        let bridge = format!(r"C:\Users\dev\AppData\Roaming\AI Usage Monitor\bridge\{STATUSLINE_BRIDGE_FILE}");
+        let bridge = format!(r"C:\Users\dev\AppData\Roaming\TokenPulse\bridge\{STATUSLINE_BRIDGE_FILE}");
         let snippet = statusline_bridge_snippet(Path::new(&bridge));
         let v: Value = serde_json::from_str(&snippet).expect("snippet must be valid JSON");
         let cmd = v["statusLine"]["command"].as_str().unwrap();
         assert_eq!(v["statusLine"]["type"], "command");
-        assert!(cmd.contains("mkdir -p 'C:/Users/dev/AppData/Roaming/AI Usage Monitor/bridge'"), "command was: {cmd}");
-        assert!(cmd.contains(&format!("cat > 'C:/Users/dev/AppData/Roaming/AI Usage Monitor/bridge/{STATUSLINE_BRIDGE_FILE}'")), "command was: {cmd}");
-        assert!(cmd.contains("&& echo AI Usage Monitor"));
+        assert!(cmd.contains("mkdir -p 'C:/Users/dev/AppData/Roaming/TokenPulse/bridge'"), "command was: {cmd}");
+        assert!(cmd.contains(&format!("cat > 'C:/Users/dev/AppData/Roaming/TokenPulse/bridge/{STATUSLINE_BRIDGE_FILE}'")), "command was: {cmd}");
+        assert!(cmd.contains("&& echo TokenPulse"));
         assert!(!cmd.contains('\\'), "Windows paths must use forward slashes for Git Bash");
     }
 

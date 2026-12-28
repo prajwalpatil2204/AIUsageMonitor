@@ -74,9 +74,31 @@ pub fn default_secret_store(app_data_dir: &std::path::Path) -> Box<dyn SecretSto
     }
 }
 
+/// Saved keys used to be stored under the pre-rename prefix "ai-usage-monitor/".
+/// Moves each one to the current name, once, and removes the old entry.
+/// Returns how many keys were moved.
+pub fn migrate_legacy_secret_refs(store: &dyn SecretStore) -> crate::error::Result<usize> {
+    use crate::providers::ProviderAdapter as _;
+    let mut ids: Vec<&'static str> = crate::providers::registry().iter().map(|a| a.id()).collect();
+    ids.push(crate::types::ProviderId::CUSTOM);
+    let mut moved = 0;
+    for id in ids {
+        let old = format!("ai-usage-monitor/{id}");
+        if let Some(value) = store.get(&old)? {
+            let new = secret_ref_for(id);
+            if store.get(&new)?.is_none() {
+                store.set(&new, &value)?;
+                moved += 1;
+            }
+            store.delete(&old)?;
+        }
+    }
+    Ok(moved)
+}
+
 /// Reference key used in the database for a provider's credential.
 pub fn secret_ref_for(provider_id: &str) -> String {
-    format!("ai-usage-monitor/{provider_id}")
+    format!("tokenpulse/{provider_id}")
 }
 
 #[cfg(windows)]
@@ -297,6 +319,6 @@ mod tests {
 
     #[test]
     fn secret_refs_are_stable_and_non_secret() {
-        assert_eq!(secret_ref_for("openrouter"), "ai-usage-monitor/openrouter");
+        assert_eq!(secret_ref_for("openrouter"), "tokenpulse/openrouter");
     }
 }

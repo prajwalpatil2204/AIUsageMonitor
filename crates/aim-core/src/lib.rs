@@ -1,6 +1,6 @@
 //! # aim-core
 //!
-//! Platform-independent engine behind **AI Usage Monitor**, a Windows desktop
+//! Platform-independent engine behind **TokenPulse**, a Windows desktop
 //! application that monitors AI coding tools and AI provider usage.
 //!
 //! Layering:
@@ -45,5 +45,5 @@ pub use settings::AppSettings;
 pub use types::*;
 
 /// Application name, used in window titles, notifications and the installer.
-pub const APP_NAME: &str = "AI Usage Monitor";
+pub const APP_NAME: &str = "TokenPulse";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
