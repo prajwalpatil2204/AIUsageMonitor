@@ -409,6 +409,16 @@ pub fn get_prices(state: &AppState) -> CmdResult<Vec<PriceRow>> {
     map_err(pricing::list_prices(&db))
 }
 
+/// What the user pastes to connect an AI tool: the command for Claude Code, or
+/// the entry that most other tools understand.
+pub fn mcp_setup(claude: bool) -> String {
+    let exe = std::env::current_exe().unwrap_or_default().display().to_string();
+    if claude {
+        return format!("claude mcp add --scope user tokenpulse -- \"{exe}\" --mcp");
+    }
+    serde_json::json!({ "mcpServers": { "tokenpulse": { "command": exe, "args": ["--mcp"] } } }).to_string()
+}
+
 pub fn get_claude_bridge_snippet(state: &AppState) -> String {
     use aim_core::providers::claude::{statusline_bridge_snippet, STATUSLINE_BRIDGE_FILE};
     statusline_bridge_snippet(&state.env.claude_bridge_dir().join(STATUSLINE_BRIDGE_FILE))

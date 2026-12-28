@@ -160,8 +160,16 @@ pub fn evaluate_record(q: QuotaRecord, now: DateTime<Utc>, stale_after_secs: i64
     }
 }
 
-/// Builds the overlay/dashboard view out of stored quota records.
-pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after_secs: i64) -> QuotaOverview {
+/// The provider to use next: the one with the most left in its fullest limit.
+/// Nothing if there is no choice.
+pub fn most_room<'a>(blocks: impl IntoIterator<Item = &'a ProviderQuotaBlock>) -> Option<(&'a str, f64)> {
+    let known = |b: &'a ProviderQuotaBlock| Some((b.provider_name.as_str(), b.tightest_remaining_percent?));
+    let rooms: Vec<(&str, f64)> = blocks.into_iter().filter_map(known).collect();
+    let best = rooms.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (rooms.len() > 1 && best.1 >= 1.0).then_some(best)
+}
+
+/// Builds the overlay/dashboard view out of stored quota records.pub fn build_overview(records: Vec<QuotaRecord>, now: DateTime<Utc>, stale_after_secs: i64) -> QuotaOverview {
     let mut evaluated: Vec<EvaluatedQuota> = records
         .into_iter()
         .map(|r| evaluate_record(r, now, stale_after_secs))
@@ -619,5 +627,25 @@ mod tests {
             assert_eq!(c.source, QuotaSource::LocallyEstimated);
             assert!(c.note.contains("not a subscription quota"));
         }
+    }
+
+    #[test]
+    fn the_provider_with_the_most_room_needs_a_choice() {
+        let block = |name: &str, left: Option<f64>| ProviderQuotaBlock {
+            provider_id: name.into(),
+            provider_name: name.into(),
+            plan: None,
+            account_label: None,
+            quotas: Vec::new(),
+            tightest_remaining_percent: left,
+            tightest_label: None,
+            has_provider_reported_data: true,
+            availability_note: None,
+        };
+        let (claude, codex, free) = (block("Claude", Some(20.0)), block("Codex", Some(82.0)), block("OpenCode", None));
+        assert_eq!(most_room([&claude, &codex, &free]), Some(("Codex", 82.0)));
+        assert_eq!(most_room([&claude, &free]), None, "only one is known");
+        let empty = block("Claude", Some(0.0));
+        assert_eq!(most_room([&empty, &empty]), None, "nothing is left");
     }
 }

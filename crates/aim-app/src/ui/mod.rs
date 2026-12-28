@@ -1319,7 +1319,16 @@ impl Ui {
                     }
                 });
             }
+            "copy-mcp-claude" => self.copy(backend::mcp_setup(true)),
+            "copy-mcp-json" => self.copy(backend::mcp_setup(false)),
             other => tracing::warn!(id = other, "unknown button"),
+        }
+    }
+
+    fn copy(&self, text: String) {
+        match win::copy_text(&text) {
+            Ok(()) => self.show_notice(&format!("Copied: {text}"), Tone::Info),
+            Err(e) => self.show_notice(&format!("Windows did not copy the text: {e}"), Tone::Danger),
         }
     }
 
