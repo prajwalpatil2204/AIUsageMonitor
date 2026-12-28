@@ -10,26 +10,26 @@
 //!   collection run.
 
 use crate::error::{AimError, Result};
+use crate::providers::common::lines::LineSplitter;
 use crate::types::FileCursor;
+use memchr::memrchr;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// Hard cap for a single line; larger lines are skipped rather than buffered.
-pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
-/// Hard cap for how much of one file we read per collection pass, keeping
-/// memory bounded even on huge transcripts.
-pub const MAX_BYTES_PER_PASS: u64 = 32 * 1024 * 1024;
+const READ_CHUNK_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct JsonlReadResult {
-    pub lines: Vec<String>,
-    pub cursor: Option<FileCursor>,
-    pub skipped_malformed: usize,
+    pub cursor: FileCursor,
+    /// Lines that were too long to read.
+    pub skipped_too_long: usize,
 }
 
-/// Reads complete lines from `path` starting at the stored cursor (if any).
-pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>) -> Result<JsonlReadResult> {
-    let meta = std::fs::metadata(path).map_err(|e| AimError::io(path.to_path_buf(), e))?;
+/// Gives each complete, non-empty line of `path` after the stored cursor (if
+/// any) to `on_line`, without loading the file into memory.
+pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>, mut on_line: impl FnMut(&[u8])) -> Result<JsonlReadResult> {
+    let io_error = |e| AimError::io(path.to_path_buf(), e);
+    let meta = std::fs::metadata(path).map_err(io_error)?;
     let size = meta.len();
     let mtime_ms = meta
         .modified()
@@ -37,77 +37,50 @@ pub fn read_jsonl_since(path: &Path, previous: Option<&FileCursor>) -> Result<Js
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64);
 
-    let mut start = previous.map(|c| c.offset).unwrap_or(0);
+    let mut offset = previous.map(|c| c.offset).unwrap_or(0);
     // Rotation / truncation: start over.
-    if start > size {
-        start = 0;
+    if offset > size {
+        offset = 0;
     }
     if let Some(prev) = previous {
         if let (Some(old_m), Some(new_m)) = (prev.mtime_ms, mtime_ms) {
             if new_m < old_m {
-                start = 0;
+                offset = 0;
             }
         }
     }
-    if start == size {
-        return Ok(JsonlReadResult {
-            lines: Vec::new(),
-            cursor: Some(FileCursor {
-                path: path.display().to_string(),
-                offset: size,
-                size,
-                mtime_ms,
-            }),
-            skipped_malformed: 0,
+
+    let mut skipped_too_long = 0;
+    if offset < size {
+        let mut file = std::fs::File::open(path).map_err(io_error)?;
+        file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
+        // What is appended while this runs is left for the next run.
+        let mut unread = file.take(size - offset);
+        let mut read_to = offset;
+        let mut splitter = LineSplitter::new(|line| {
+            let line = line.trim_ascii();
+            if !line.is_empty() {
+                on_line(line);
+            }
         });
-    }
-
-    let mut file = std::fs::File::open(path).map_err(|e| AimError::io(path.to_path_buf(), e))?;
-    file.seek(SeekFrom::Start(start)).map_err(|e| AimError::io(path.to_path_buf(), e))?;
-
-    let to_read = (size - start).min(MAX_BYTES_PER_PASS);
-    let mut buf = vec![0u8; to_read as usize];
-    let mut read_total = 0usize;
-    while read_total < buf.len() {
-        let n = file.read(&mut buf[read_total..]).map_err(|e| AimError::io(path.to_path_buf(), e))?;
-        if n == 0 {
-            break;
+        let mut chunk = vec![0u8; READ_CHUNK_BYTES];
+        loop {
+            let n = unread.read(&mut chunk).map_err(io_error)?;
+            if n == 0 {
+                break;
+            }
+            splitter.push(&chunk[..n]);
+            if let Some(last) = memrchr(b'\n', &chunk[..n]) {
+                offset = read_to + last as u64 + 1;
+            }
+            read_to += n as u64;
         }
-        read_total += n;
-    }
-    buf.truncate(read_total);
-
-    // Keep only complete lines: everything up to the last '\n'.
-    let last_newline = buf.iter().rposition(|b| *b == b'\n');
-    let (complete, consumed) = match last_newline {
-        Some(idx) => (&buf[..idx], idx as u64 + 1),
-        None => (&buf[..0], 0u64),
-    };
-
-    let text = String::from_utf8_lossy(complete);
-    let mut lines = Vec::new();
-    let mut skipped = 0usize;
-    for raw in text.split('\n') {
-        let line = raw.trim_end_matches('\r').trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.len() > MAX_LINE_BYTES {
-            skipped += 1;
-            continue;
-        }
-        lines.push(line.to_string());
+        skipped_too_long = splitter.finish(false);
     }
 
     Ok(JsonlReadResult {
-        lines,
-        cursor: Some(FileCursor {
-            path: path.display().to_string(),
-            offset: start + consumed,
-            size,
-            mtime_ms,
-        }),
-        skipped_malformed: skipped,
+        cursor: FileCursor { path: path.display().to_string(), offset, size, mtime_ms },
+        skipped_too_long,
     })
 }
 
@@ -135,15 +108,21 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    fn read(path: &Path, previous: Option<&FileCursor>) -> (Vec<String>, FileCursor) {
+        let mut lines = Vec::new();
+        let result = read_jsonl_since(path, previous, |l| lines.push(String::from_utf8_lossy(l).into_owned())).unwrap();
+        (lines, result.cursor)
+    }
+
     #[test]
     fn reads_all_complete_lines_and_advances_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.jsonl");
         std::fs::write(&p, "{\"a\":1}\n{\"a\":2}\n").unwrap();
-        let r = read_jsonl_since(&p, None).unwrap();
-        assert_eq!(r.lines.len(), 2);
-        assert_eq!(r.lines[0], "{\"a\":1}");
-        assert_eq!(r.cursor.unwrap().offset, 16);
+        let (r, r_cursor) = read(&p, None);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0], "{\"a\":1}");
+        assert_eq!(r_cursor.offset, 16);
     }
 
     #[test]
@@ -151,16 +130,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.jsonl");
         std::fs::write(&p, "{\"a\":1}\n").unwrap();
-        let r1 = read_jsonl_since(&p, None).unwrap();
-        let c = r1.cursor.unwrap();
-        let r2 = read_jsonl_since(&p, Some(&c)).unwrap();
-        assert_eq!(r2.lines.len(), 0);
+        let (_, c) = read(&p, None);
+        let (r2, _) = read(&p, Some(&c));
+        assert_eq!(r2.len(), 0);
         // append one more line
         let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
         writeln!(f, "{{\"a\":2}}").unwrap();
-        let r3 = read_jsonl_since(&p, Some(&c)).unwrap();
-        assert_eq!(r3.lines.len(), 1);
-        assert_eq!(r3.lines[0], "{\"a\":2}");
+        let (r3, _) = read(&p, Some(&c));
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0], "{\"a\":2}");
     }
 
     #[test]
@@ -168,15 +146,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.jsonl");
         std::fs::write(&p, "{\"a\":1}\n{\"a\":").unwrap();
-        let r = read_jsonl_since(&p, None).unwrap();
-        assert_eq!(r.lines.len(), 1, "only complete lines are returned");
-        assert_eq!(r.cursor.as_ref().unwrap().offset, 8, "cursor stops before the partial line");
+        let (r, r_cursor) = read(&p, None);
+        assert_eq!(r.len(), 1, "only complete lines are returned");
+        assert_eq!(r_cursor.offset, 8, "cursor stops before the partial line");
         // the writer finishes the line
         let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
         writeln!(f, "2}}").unwrap();
-        let r2 = read_jsonl_since(&p, Some(&r.cursor.unwrap())).unwrap();
-        assert_eq!(r2.lines.len(), 1);
-        assert_eq!(r2.lines[0], "{\"a\":2}");
+        let (r2, _) = read(&p, Some(&r_cursor));
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0], "{\"a\":2}");
     }
 
     #[test]
@@ -184,12 +162,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.jsonl");
         std::fs::write(&p, "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n").unwrap();
-        let r1 = read_jsonl_since(&p, None).unwrap();
-        let cursor = r1.cursor.unwrap();
+        let (_, cursor) = read(&p, None);
         std::fs::write(&p, "{\"b\":9}\n").unwrap();
-        let r2 = read_jsonl_since(&p, Some(&cursor)).unwrap();
-        assert_eq!(r2.lines.len(), 1);
-        assert_eq!(r2.lines[0], "{\"b\":9}");
+        let (r2, _) = read(&p, Some(&cursor));
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0], "{\"b\":9}");
     }
 
     #[test]
@@ -197,14 +174,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.jsonl");
         std::fs::write(&p, "not json\n{\"a\":1}\n\n").unwrap();
-        let r = read_jsonl_since(&p, None).unwrap();
-        assert_eq!(r.lines.len(), 2);
+        let (r, _) = read(&p, None);
+        assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn a_file_larger_than_one_chunk_is_read_in_one_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.jsonl");
+        let line = format!("{{\"a\":\"{}\"}}", "x".repeat(READ_CHUNK_BYTES / 3));
+        let text = format!("{line}\n").repeat(10);
+        std::fs::write(&p, format!("{text}{{\"a\":")).unwrap();
+        let (r, r_cursor) = read(&p, None);
+        assert_eq!(r, vec![line; 10]);
+        assert_eq!(r_cursor.offset, text.len() as u64);
     }
 
     #[test]
     fn missing_file_is_a_typed_error() {
         let dir = tempfile::tempdir().unwrap();
-        let err = read_jsonl_since(&dir.path().join("nope.jsonl"), None).unwrap_err();
+        let err = read_jsonl_since(&dir.path().join("nope.jsonl"), None, |_| {}).unwrap_err();
         assert!(matches!(err, AimError::Io { .. }));
     }
 }
