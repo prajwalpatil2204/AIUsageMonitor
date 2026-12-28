@@ -28,6 +28,10 @@ export struct QuotaRow {
     source: string,
     source-tone: Tone,
     resets: string,
+    /// "may run out in ~1h 20m", empty when that is not expected.
+    run-out: string,
+    /// The estimate in one sentence.
+    forecast: string,
     detail: string,
 }
 

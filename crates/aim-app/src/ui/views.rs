@@ -9,9 +9,10 @@ use aim_core::db::repo::queries::{
 };
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
-use aim_core::quota::{EvaluatedQuota, ProviderQuotaBlock, QuotaOverview};
+use aim_core::quota::{EvaluatedQuota, Forecast, ProviderQuotaBlock, QuotaOverview};
 use aim_core::types::{Availability, IntegrationState, QuotaRecord, WindowType};
 use aim_core::usage::{DashboardSummary, ModelDirectoryEntry, OpenCodeOverview, SessionDetail};
+use aim_core::util_time::parse_ts;
 use chrono::{DateTime, Utc};
 use slint::{Color, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap};
@@ -173,6 +174,30 @@ fn is_known(q: &QuotaRecord) -> bool {
     q.used_percent.is_some() && !matches!(q.availability, Availability::Reset | Availability::Unavailable)
 }
 
+/// The estimate in a few words, when the limit runs out, and in one sentence.
+fn forecast_text(q: &EvaluatedQuota, now: DateTime<Utc>) -> (String, String) {
+    let runs_out = match &q.forecast {
+        Some(Forecast::RunsOut { at }) => at.as_str(),
+        Some(Forecast::LastsUntilReset) => {
+            return (String::new(), "Estimate: at your recent pace this lasts until the reset.".into());
+        }
+        None => return Default::default(),
+    };
+    let (Some(at), Some(reset)) = (parse_ts(runs_out), q.record.resets_at.as_deref().and_then(parse_ts)) else {
+        return Default::default();
+    };
+    let time = match q.record.window_type {
+        WindowType::FiveHour | WindowType::Session => f::local_time(Some(runs_out)),
+        _ => f::local_weekday_time(Some(runs_out)),
+    };
+    let left = f::rough_countdown((at - now).num_seconds());
+    let early = f::rough_countdown((reset - at).num_seconds());
+    (
+        format!("may run out in {left}"),
+        format!("Estimate: at your recent pace this runs out around {time}, {early} before the reset."),
+    )
+}
+
 fn quota_row(q: &EvaluatedQuota, now: DateTime<Utc>) -> QuotaRow {
     let r = &q.record;
     let known = is_known(r);
@@ -180,6 +205,7 @@ fn quota_row(q: &EvaluatedQuota, now: DateTime<Utc>) -> QuotaRow {
     let used = r.used_percent.unwrap_or(0.0);
     let resets_at = r.resets_at.as_deref();
     let countdown = f::countdown_to(resets_at, now);
+    let (run_out, forecast) = if known { forecast_text(q, now) } else { Default::default() };
 
     let resets = if reset {
         "Waiting for a new reading".to_string()
@@ -230,6 +256,8 @@ fn quota_row(q: &EvaluatedQuota, now: DateTime<Utc>) -> QuotaRow {
             _ => Tone::Neutral,
         },
         resets: resets.into(),
+        run_out: run_out.into(),
+        forecast: forecast.into(),
         detail: f::localize(r.detail.as_deref().unwrap_or_default()).into(),
     }
 }
@@ -322,6 +350,9 @@ fn ring(b: &ProviderQuotaBlock, tokens_today: i64, now: DateTime<Utc>) -> Ring {
     if !row.resets_in.is_empty() {
         label = format!("{label}, {}", row.resets_in);
     }
+    if !row.run_out.is_empty() {
+        label = format!("{label}, {}", row.run_out);
+    }
     ring.label = label.into();
     ring
 }
@@ -331,7 +362,7 @@ pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, now: DateTime<Utc
     let mut lines: Vec<Fact> = b
         .quotas
         .iter()
-        .map(|q| {
+        .flat_map(|q| {
             let row = quota_row(q, now);
             let value = match (row.used >= 0.0, row.resets_in.is_empty()) {
                 (false, _) => row.main.to_string(),
@@ -339,7 +370,9 @@ pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, now: DateTime<Utc
                 (true, false) => format!("{}, {}", row.left, row.resets_in),
             };
             let tone = if matches!(row.tone, Tone::Warn | Tone::Danger) { row.tone } else { Tone::Neutral };
-            Fact { tone, ..fact(&row.label, value) }
+            let run_out = (!row.run_out.is_empty())
+                .then(|| Fact { tone: Tone::Warn, ..fact("At this pace", row.run_out.clone()) });
+            [Some(Fact { tone, ..fact(&row.label, value) }), run_out].into_iter().flatten()
         })
         .collect();
     if let Some(tokens) = tokens_today {
@@ -1094,7 +1127,44 @@ mod tests {
             collection_age_secs: None,
             most_restrictive: false,
             sort_rank: 0,
+            forecast: None,
         }
+    }
+
+    #[test]
+    fn a_limit_that_may_run_out_says_so() {
+        let now = context().now;
+        let ok = Availability::Available;
+        let with = |forecast: Forecast, availability| EvaluatedQuota {
+            forecast: Some(forecast),
+            ..evaluated(record("5-hour limit", Some(61.0), availability, "2026-12-27T11:00:00Z"))
+        };
+        let runs_out = || Forecast::RunsOut { at: "2026-12-27T13:18:00Z".into() };
+
+        let row = quota_row(&with(runs_out(), ok), now);
+        assert_eq!(row.run_out, "may run out in ~1h 20m");
+        assert!(row.forecast.ends_with(", ~1h 55m before the reset."), "{}", row.forecast);
+        let row = quota_row(&with(Forecast::LastsUntilReset, ok), now);
+        assert_eq!(row.run_out, "");
+        assert_eq!(row.forecast, "Estimate: at your recent pace this lasts until the reset.");
+        // The estimate belongs to the percentage before the reset.
+        let row = quota_row(&with(runs_out(), Availability::Reset), now);
+        assert_eq!((row.run_out.as_str(), row.forecast.as_str()), ("", ""));
+
+        let block = ProviderQuotaBlock {
+            provider_id: "claude".into(),
+            provider_name: "Claude".into(),
+            plan: None,
+            account_label: None,
+            quotas: vec![with(runs_out(), ok), evaluated(record("Weekly", Some(20.0), ok, "2026-12-27T11:00:00Z"))],
+            tightest_remaining_percent: None,
+            tightest_label: None,
+            has_provider_reported_data: true,
+            availability_note: None,
+        };
+        let labels: Vec<String> = hint(&block, None, now).iter().map(|l| l.label.to_string()).collect();
+        assert_eq!(labels, ["5-hour limit", "At this pace", "Weekly"]);
+        assert!(ring(&block, 0, now).label.contains("may run out in ~1h 20m"));
     }
 
     #[test]
