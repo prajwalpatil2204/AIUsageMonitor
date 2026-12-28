@@ -24,9 +24,8 @@ The installer is not signed, so Windows may say "Windows protected your PC". Cho
 
 TokenPulse was called AI Usage Monitor until version 1.3.0. The installer removes
 the old install, and the app moves its data folder, database and saved API keys
-to the new names on first start. The Claude status-line bridge path changes with
-the name, so re-install it from Settings → Providers → Claude Code if Claude stops
-reporting.
+to the new names on first start. A Claude Code
+status line that you set up before keeps working.
 
 ## What it does
 
