@@ -1127,38 +1127,36 @@ impl Ui {
             }
             _ => {}
         }
-        // Switches show the stored value, so they need the new one. Number and
+        // Switches show the stored value, so they get the new one. Number and
         // text fields already show what was typed.
-        if matches!(change, Change::On(_)) {
-            self.show_switch(id);
+        if let Change::On(on) = change {
+            self.show_switch(id, on);
         }
     }
 
     /// Updates the switch rows in place, which keeps the other fields intact.
-    fn show_switch(&self, id: &str) {
+    fn show_switch(&self, id: &str, on: bool) {
         use slint::Model;
         let main = self.main.borrow();
         let Some(main) = main.as_ref() else { return };
         let out = main.global::<Views>();
-        let update = |cards: slint::ModelRc<SettingCard>, on: &dyn Fn(&str) -> bool| {
+        let update = |cards: slint::ModelRc<SettingCard>| {
             for card in cards.iter() {
                 for i in 0..card.rows.row_count() {
                     if let Some(mut row) = card.rows.row_data(i).filter(|r| r.id == id) {
-                        row.on = on(&row.id);
+                        row.on = on;
                         card.rows.set_row_data(i, row);
                     }
                 }
             }
         };
-        let settings = self.settings.borrow();
-        let on = |id: &str| stored_switch(&settings, id);
         let view = out.get_settings();
-        update(view.left, &on);
-        update(view.right, &on);
+        update(view.left);
+        update(view.right);
         let cards = out.get_providers();
         for i in 0..cards.row_count() {
             if let Some(mut card) = cards.row_data(i).filter(|c| id.strip_prefix("provider:") == Some(&c.id)) {
-                card.enabled = on(id);
+                card.enabled = on;
                 cards.set_row_data(i, card);
             }
         }
@@ -1346,27 +1344,6 @@ fn parse_rate(text: &str) -> Option<f64> {
         return Some(0.0);
     }
     text.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
-}
-
-fn stored_switch(s: &AppSettings, id: &str) -> bool {
-    match id {
-        "costs" => s.show_cost_estimates,
-        "start-minimized" => s.start_minimized,
-        "close-to-tray" => s.close_to_tray,
-        "overlay" => s.overlay.enabled,
-        "compact" => s.overlay.compact,
-        "topmost" => s.overlay.always_on_top,
-        "resets" => s.overlay.show_reset_times,
-        "bars" => s.overlay.show_progress_bars,
-        "rings" => s.taskbar.enabled,
-        "ring-names" => s.taskbar.show_names,
-        "notify" => s.notifications.enabled,
-        _ => match id.split_once(':') {
-            Some(("show", provider)) => !s.overlay.hidden_providers.iter().any(|p| p == provider),
-            Some(("provider", provider)) => s.provider_enabled(provider),
-            _ => false,
-        },
-    }
 }
 
 fn filter_models<'a>(list: &'a [ModelDirectoryEntry], view: &ViewState) -> Vec<&'a ModelDirectoryEntry> {
