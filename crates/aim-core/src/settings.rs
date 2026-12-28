@@ -144,6 +144,8 @@ pub struct AppSettings {
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub theme: Theme,
+    /// Ask GitHub once a day whether there is a newer version.
+    pub check_for_updates: bool,
     /// Show API-equivalent cost estimates next to token usage.
     pub show_cost_estimates: bool,
     pub overlay: OverlaySettings,
@@ -167,6 +169,7 @@ impl Default for AppSettings {
             start_minimized: false,
             close_to_tray: true,
             theme: Theme::System,
+            check_for_updates: true,
             show_cost_estimates: true,
             overlay: OverlaySettings::default(),
             taskbar: TaskbarSettings::default(),

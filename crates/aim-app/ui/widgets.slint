@@ -158,6 +158,9 @@ export component Badge inherits Rectangle {
 
 export component Banner inherits Rectangle {
     in property <Tag> tag;
+    /// Text of a button at the end, if there is one.
+    in property <string> button;
+    callback clicked;
     property <color> ink: Theme.tone(tag.tone == Tone.neutral ? Tone.info : tag.tone);
     border-radius: 10px;
     border-width: 1px;
@@ -168,7 +171,9 @@ export component Banner inherits Rectangle {
         padding: 10px;
         padding-left: 14px;
         padding-right: 14px;
-        Paragraph { text: root.tag.text; color: Theme.text; }
+        spacing: 12px;
+        Paragraph { text: root.tag.text; color: Theme.text; horizontal-stretch: 1; vertical-alignment: center; }
+        if root.button != "": Btn { text: root.button; small: true; primary: true; clicked => { root.clicked(); } }
     }
 }
 

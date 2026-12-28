@@ -154,7 +154,17 @@ fn general(s: &AppSettings, extra: &Extra) -> Columns {
             choice("theme", "Theme", &THEMES, s.theme),
         ],
     );
-    (vec![monitoring], vec![window])
+    let updates = card(
+        "Updates",
+        "",
+        vec![toggle(
+            "updates",
+            "Tell me about new versions",
+            "Asks GitHub once a day. Nothing about your usage is sent, and nothing is installed by itself.",
+            s.check_for_updates,
+        )],
+    );
+    (vec![monitoring, updates], vec![window])
 }
 
 fn overlay(s: &AppSettings, extra: &Extra) -> Columns {
@@ -364,6 +374,7 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
         ("refresh", Value(v)) => s.refresh_interval_secs = (*v).max(0) as u64,
         ("stale", Value(v)) => s.stale_after_secs = *v as i64 * 60,
         ("costs", On(on)) => s.show_cost_estimates = *on,
+        ("updates", On(on)) => s.check_for_updates = *on,
         ("start-minimized", On(on)) => s.start_minimized = *on,
         ("close-to-tray", On(on)) => s.close_to_tray = *on,
         ("theme", Choice(i)) => s.theme = THEMES[*i].0,
