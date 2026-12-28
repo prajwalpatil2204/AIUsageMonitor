@@ -4,8 +4,10 @@ TokenPulse is local-first. Concretely:
 
 **Reads (your machine only)**
 
-- Claude Code transcripts, Codex session logs, OpenCode's database/storage,
-  Cursor/Windsurf local records — whichever providers you enable.
+- Claude Code transcripts, Codex session logs, OpenCode's database/storage, and the
+  files of the other tools listed in the README — whichever providers you enable.
+  Of a conversation only the numbers, the model, the time, the title and the
+  project folder are used.
 
 **Writes (your machine only)**
 

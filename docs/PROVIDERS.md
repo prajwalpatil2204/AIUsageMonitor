@@ -97,3 +97,24 @@ directory; all paths can be overridden in Settings → Providers or via
 - Config: `username`/`organization`, plan allowances
   (`includedPremiumRequests`, `includedCreditsUsd`) → premium-request quota with
   overage marked.
+
+## Tools without limits
+
+Gemini CLI, Antigravity, GitHub Copilot CLI, Qwen Code, Kimi Code, Cline, Roo Code,
+Kilo Code and Pi save the tokens of each request, and nothing about limits. Their
+readers are in `crates/aim-core/src/providers/local`, one file per format, with notes
+on where the files are and what the counts include. What they share:
+
+- Only counts the tool saved are used. A request without a time or without counts
+  is skipped, and a tool that saves no counts (Kiro, Ollama, Aider) is not added.
+- Cached tokens are taken out of the input where the tool includes them, and
+  reasoning is added to the output where the tool counts it separately.
+- A cost is only taken over if the tool saved one. Otherwise the app estimates it
+  from the price of the model, as for the other tools.
+- Copies of a conversation count once.
+- Some tools do not save which service answered. There the company behind the model
+  is shown.
+- A file is read again only after it changed.
+- The variables the tools use to move their files are followed: `GEMINI_CLI_HOME`,
+  `COPILOT_HOME`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`, `KIMI_CODE_HOME`,
+  `CLINE_DATA_DIR`, `KILO_DB` and `PI_CODING_AGENT_DIR`.
