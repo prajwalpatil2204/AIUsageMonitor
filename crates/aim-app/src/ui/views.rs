@@ -1010,6 +1010,7 @@ pub fn notification_table(list: &[NotificationRow], pages: &Pages) -> Table {
     table("alerts", &spec, list, page(pages, "alerts"), TALL, |n| {
         let (label, tone) = match n.kind.as_str() {
             "threshold" => ("Limit warning", Tone::Warn),
+            "runs-out" => ("May run out", Tone::Warn),
             "quota-reset" => ("Reset", Tone::Info),
             "collection-failure" => ("Read failed", Tone::Danger),
             "provider-disconnected" => ("Disconnected", Tone::Danger),

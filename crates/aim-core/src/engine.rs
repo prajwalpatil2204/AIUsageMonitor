@@ -167,6 +167,7 @@ impl<'a> Engine<'a> {
         let enabled = |kind: AlertKind, fallback: bool| {
             rows.iter().find(|r| r.kind == kind.as_str()).map(|r| r.enabled).unwrap_or(fallback)
         };
+        effective.notify_on_run_out = enabled(AlertKind::RunsOut, effective.notify_on_run_out);
         effective.notify_on_reset = enabled(AlertKind::QuotaReset, effective.notify_on_reset);
         effective.notify_on_disconnect = enabled(AlertKind::ProviderDisconnected, effective.notify_on_disconnect);
         effective.notify_on_collection_failure =
@@ -290,13 +291,15 @@ impl<'a> Engine<'a> {
 
         // Quota-based notifications are evaluated across everything we know.
         let stored_quotas = repo::queries::latest_quotas(self.db)?;
-        let evaluated: Vec<_> = stored_quotas
+        let mut evaluated: Vec<_> = stored_quotas
             .into_iter()
             .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
             .collect();
         let name_of = |id: &str| crate::models::provider_display_name(id);
         let rules = self.effective_notifications();
+        add_forecasts(self.db, &mut evaluated, now)?;
         all_pending.extend(notifications::threshold_notifications(&evaluated, &rules, &name_of));
+        all_pending.extend(notifications::run_out_notifications(&evaluated, &rules, &name_of, now));
         all_pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
         all_pending.extend(notifications::stale_notification(&evaluated, &rules, &name_of));
         for outcome in &outcomes {
@@ -347,14 +350,16 @@ impl<'a> Engine<'a> {
         let (outcome, resets, pending) = self.run_one(adapter.as_ref(), &ctx, trigger)?;
         let mut pending = pending;
         let stored_quotas = repo::queries::latest_quotas(self.db)?;
-        let evaluated: Vec<_> = stored_quotas
+        let mut evaluated: Vec<_> = stored_quotas
             .into_iter()
             .filter(|q| q.provider_id.as_str() == provider_id)
             .map(|q| crate::quota::evaluate_record(q, now, self.settings.stale_after_secs))
             .collect();
         let name_of = |id: &str| crate::models::provider_display_name(id);
         let rules = self.effective_notifications();
+        add_forecasts(self.db, &mut evaluated, now)?;
         pending.extend(notifications::threshold_notifications(&evaluated, &rules, &name_of));
+        pending.extend(notifications::run_out_notifications(&evaluated, &rules, &name_of, now));
         pending.extend(notifications::reset_notifications(&resets, &rules, &name_of));
         if let Some(err) = &outcome.error {
             if let Some(n) = notifications::failure_notification(self.db, &outcome.provider_id, err, &rules, &name_of) {

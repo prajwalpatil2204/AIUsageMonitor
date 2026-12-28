@@ -94,6 +94,8 @@ impl Default for TaskbarSettings {
 pub struct NotificationSettings {
     pub enabled: bool,
     pub thresholds: Vec<f64>,
+    /// Warn when a limit probably runs out before it resets.
+    pub notify_on_run_out: bool,
     pub notify_on_reset: bool,
     pub notify_on_disconnect: bool,
     pub notify_on_collection_failure: bool,
@@ -108,6 +110,7 @@ impl Default for NotificationSettings {
         NotificationSettings {
             enabled: true,
             thresholds: vec![50.0, 75.0, 90.0, 95.0],
+            notify_on_run_out: true,
             notify_on_reset: true,
             notify_on_disconnect: true,
             notify_on_collection_failure: true,

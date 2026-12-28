@@ -318,6 +318,7 @@ pub fn alert_rows(rules: &[AlertConfigRow]) -> (ModelRc<SettingRow>, ModelRc<Set
         .filter_map(|r| {
             let (label, description) = match AlertKind::parse(&r.kind) {
                 AlertKind::Threshold => return None,
+                AlertKind::RunsOut => ("A limit may run out before it resets", "Estimated from your recent pace."),
                 AlertKind::QuotaReset => ("A limit resets", "You can use the full amount again."),
                 AlertKind::ProviderDisconnected => ("A tool cannot be read any more", ""),
                 AlertKind::CollectionFailure => ("Reading a tool fails", ""),

@@ -12,10 +12,11 @@
 use crate::db::repo::ResetEvent;
 use crate::db::Database;
 use crate::error::Result;
-use crate::quota::{EvaluatedQuota};
+use crate::quota::{EvaluatedQuota, Forecast};
 use crate::settings::NotificationSettings;
 use crate::types::*;
-use crate::util_time::now_utc;
+use crate::util_time::{human_countdown, now_utc, parse_ts};
+use chrono::{DateTime, DurationRound, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +97,54 @@ fn threshold_key(t: f64) -> String {
     } else {
         format!("{t:.1}")
     }
+}
+
+/// Below this share a limit has room, and the pace often changes until it is
+/// reached. Each limit is announced once, so it must not be too early.
+const RUN_OUT_MIN_USED: f64 = 50.0;
+/// Running out shortly before the reset does not matter: this part of the time
+/// until the reset.
+const RUN_OUT_MIN_GAP_PART: i32 = 10;
+
+/// Warns about limits that probably run out before they reset.
+pub fn run_out_notifications(
+    quotas: &[EvaluatedQuota],
+    settings: &NotificationSettings,
+    provider_name: &dyn Fn(&str) -> String,
+    now: DateTime<Utc>,
+) -> Vec<PendingNotification> {
+    if !settings.enabled || !settings.notify_on_run_out {
+        return Vec::new();
+    }
+    let warning = |evaluated: &EvaluatedQuota| {
+        let q = &evaluated.record;
+        let Some(Forecast::RunsOut { at }) = &evaluated.forecast else { return None };
+        let used = q.clamped_used().filter(|used| *used >= RUN_OUT_MIN_USED)?;
+        let (runs_out, resets) = (parse_ts(at)?, parse_ts(q.resets_at.as_deref()?)?);
+        let gap = resets - runs_out;
+        if gap < (resets - now) / RUN_OUT_MIN_GAP_PART {
+            return None;
+        }
+        let local = runs_out.with_timezone(&Local);
+        let today = local.date_naive() == now.with_timezone(&Local).date_naive();
+        let time = local.format(if today { "at %-I:%M %p" } else { "on %-d %b at %-I:%M %p" });
+        // Providers name the same reset with a few seconds of difference.
+        let period = resets.duration_round(TimeDelta::hours(1)).unwrap_or(resets).to_rfc3339();
+        let provider = q.provider_id.as_str();
+        Some(PendingNotification {
+            dedupe_key: format!("{provider}|{}|{}|runs-out|{period}", q.label, q.model_id.as_deref().unwrap_or_default()),
+            provider_id: Some(provider.to_string()),
+            kind: AlertKind::RunsOut,
+            threshold: None,
+            title: format!("{}: {} may run out {time}", provider_name(provider), q.label),
+            body: format!(
+                "{}% used. At your recent pace it runs out {} before it resets.",
+                used.round(),
+                human_countdown(gap.num_seconds())
+            ),
+        })
+    };
+    quotas.iter().filter_map(warning).collect()
 }
 
 /// Notifications for detected quota resets.
@@ -210,7 +259,7 @@ pub fn persist_new(db: &Database, pending: Vec<PendingNotification>) -> Result<V
 mod tests {
     use super::*;
     use crate::quota::evaluate_record;
-    use chrono::{TimeZone, Utc};
+    use chrono::TimeZone;
 
     fn quota(provider: &str, label: &str, used: f64, resets: Option<&str>) -> EvaluatedQuota {
         let record = QuotaRecord {
@@ -249,6 +298,31 @@ mod tests {
         assert_eq!(thresholds, vec![75.0]);
         assert_eq!(n[0].title, "Anthropic: 5-hour limit 80% used");
         assert!(n[0].body.starts_with("20% left, resets on "), "body was: {}", n[0].body);
+    }
+
+    #[test]
+    fn a_limit_that_runs_out_early_is_announced_once() {
+        let settings = NotificationSettings::default();
+        let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+        let warnings = |used: f64, runs_out: &str, resets: &str| {
+            let mut q = quota("anthropic", "5-hour limit", used, Some(resets));
+            q.forecast = Some(Forecast::RunsOut { at: runs_out.into() });
+            run_out_notifications(&[q], &settings, &names(), now)
+        };
+        let first = warnings(60.0, "2026-12-25T13:10:00Z", "2026-12-25T14:00:00Z");
+        assert_eq!(first[0].body, "60% used. At your recent pace it runs out 50m before it resets.");
+        assert!(first[0].title.starts_with("Anthropic: 5-hour limit may run out "), "{}", first[0].title);
+        let later = warnings(70.0, "2026-12-25T13:00:00Z", "2026-12-25T13:59:57Z");
+        assert_eq!(first[0].dedupe_key, later[0].dedupe_key, "the same reset");
+        assert!(warnings(40.0, "2026-12-25T13:10:00Z", "2026-12-25T14:00:00Z").is_empty(), "still enough room");
+        assert!(warnings(60.0, "2026-12-25T13:55:00Z", "2026-12-25T14:00:00Z").is_empty(), "just before the reset");
+    }
+
+    #[test]
+    fn a_limit_that_lasts_is_not_announced() {
+        let mut q = quota("anthropic", "5-hour limit", 80.0, Some("2026-12-25T14:00:00Z"));
+        q.forecast = Some(Forecast::LastsUntilReset);
+        assert!(run_out_notifications(&[q], &NotificationSettings::default(), &names(), Utc::now()).is_empty());
     }
 
     #[test]
