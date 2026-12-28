@@ -112,7 +112,7 @@ impl PathEnv {
         match self.os {
             HostOs::Windows => self.local_data_dir().join("TokenPulse"),
             HostOs::MacOs => self.home.join("Library").join("Application Support").join("TokenPulse"),
-            HostOs::Linux => self.local_data_dir().join("ai-usage-monitor"),
+            HostOs::Linux => self.local_data_dir().join("tokenpulse"),
         }
     }
 
@@ -132,6 +132,15 @@ impl PathEnv {
                 moved = true;
             }
         }
+        // The database file was renamed as well (and its WAL/SHM side files).
+        let dir = self.app_data_dir();
+        for suffix in ["", "-wal", "-shm"] {
+            let old_db = dir.join(format!("ai-usage-monitor.db{suffix}"));
+            let new_db = dir.join(format!("tokenpulse.db{suffix}"));
+            if old_db.exists() && !new_db.exists() && std::fs::rename(&old_db, &new_db).is_ok() {
+                moved = true;
+            }
+        }
         moved
     }
 
@@ -143,7 +152,7 @@ impl PathEnv {
         match self.os {
             HostOs::Windows => self.config_dir().join("TokenPulse"),
             HostOs::MacOs => self.home.join("Library").join("Application Support").join("TokenPulse"),
-            HostOs::Linux => self.config_dir().join("ai-usage-monitor"),
+            HostOs::Linux => self.config_dir().join("tokenpulse"),
         }
     }
 
@@ -288,7 +297,7 @@ mod tests {
             .with_var("LOCALAPPDATA", "C:\\Users\\dev\\AppData\\Local");
         assert!(win.app_data_dir().ends_with("TokenPulse"));
         let linux = PathEnv::for_test(HostOs::Linux, "/home/dev");
-        assert!(linux.app_data_dir().ends_with("ai-usage-monitor"));
+        assert!(linux.app_data_dir().ends_with("tokenpulse"));
     }
 
     #[test]

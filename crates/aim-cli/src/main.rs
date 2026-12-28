@@ -47,7 +47,7 @@ writes to Claude Code, Codex or OpenCode files or configuration."
 fn open_db(env: &PathEnv) -> Result<Database, String> {
     let dir = env.app_data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let path = dir.join("ai-usage-monitor.db");
+    let path = dir.join("tokenpulse.db");
     Database::open(&path).map_err(|e| format!("cannot open database: {e}"))
 }
 

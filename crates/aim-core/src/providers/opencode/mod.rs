@@ -854,7 +854,7 @@ pub fn open_readonly(path: &Path) -> Result<Database> {
 }
 
 fn copy_and_open(path: &Path) -> Result<Database> {
-    let tmp_dir = std::env::temp_dir().join("ai-usage-monitor");
+    let tmp_dir = std::env::temp_dir().join("tokenpulse");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| AimError::io(tmp_dir.clone(), e))?;
     let dest = tmp_dir.join(format!(
         "opencode-snapshot-{}.db",
