@@ -50,6 +50,9 @@ status line that you set up before keeps working.
 - **Taskbar rings** — one ring for each provider on the taskbar itself, filled by
   how much of its fullest limit is used. A provider that does not report a limit
   gets an empty ring and the tokens used today, never a guessed percentage.
+- **For your AI tools** — an MCP server that Claude Code, Cursor and others can ask
+  how much of each limit is left. It is off until you connect a tool: Settings,
+  Data sources has the text to paste.
 - **Tray** — open the dashboard, toggle the overlay and the rings, refresh now, start-with-Windows,
   and quit. New installs start with Windows and open in the tray; Settings turns
   that off.

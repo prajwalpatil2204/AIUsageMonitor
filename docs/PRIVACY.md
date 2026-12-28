@@ -22,6 +22,13 @@ TokenPulse is local-first. Concretely:
   number. The request contains nothing about you or your usage; as with every web
   request, GitHub sees your IP address. Turn it off in Settings, General, Updates.
 
+**Your AI tools**
+
+- Only if you connect one yourself (Settings, Data sources): it starts
+  `TokenPulse.exe --mcp` and can read your limits, token counts, model names and
+  project folder names. What it reads becomes part of its conversation, so it goes
+  to the company behind that tool. It cannot change anything.
+
 **Never**
 
 - No telemetry, no crash reporting, no analytics, no accounts.

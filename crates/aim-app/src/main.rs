@@ -27,8 +27,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 static STARTUP_LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
 
+/// Started by an AI tool instead of the user: answers its questions, see
+/// `aim_core::mcp`. No window opens, and an app that already runs is left alone.
+const MCP_ARG: &str = "--mcp";
+
 fn main() {
     let env = PathEnv::from_process();
+    if std::env::args().any(|arg| arg == MCP_ARG) {
+        let db = env.app_data_dir().join("tokenpulse.db");
+        let done = aim_core::mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), || Database::open_read_only(&db));
+        std::process::exit(done.is_err().into());
+    }
     let upgraded = match env.migrate_legacy_dirs() {
         Ok(upgraded) => upgraded,
         Err(e) => {
