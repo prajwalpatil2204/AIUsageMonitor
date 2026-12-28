@@ -184,7 +184,7 @@ pub fn tool_name(id: &str) -> &str {
         "claude-code" => "Claude Code",
         "codex-cli" => "Codex",
         "opencode" => "OpenCode",
-        other => other,
+        other => aim_core::providers::local::TOOLS.iter().find(|tool| tool.id == other).map_or(other, |tool| tool.name),
     }
 }
 
