@@ -61,7 +61,7 @@ pub fn init_logging(app_data_dir: &Path, level: &str, also_stdout: bool) -> Opti
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
 
-    let log_path = app_data_dir.join("logs").join("ai-usage-monitor.log");
+    let log_path = app_data_dir.join("logs").join("tokenpulse.log");
     let writer = RedactionWriter::new(&log_path).ok();
     let path_out = writer.as_ref().map(|w| w.path().to_path_buf());
 

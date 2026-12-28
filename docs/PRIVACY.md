@@ -9,7 +9,7 @@ TokenPulse is local-first. Concretely:
 
 **Writes (your machine only)**
 
-- `%LOCALAPPDATA%\TokenPulse\ai-usage-monitor.db` — all collected usage and settings.
+- `%LOCALAPPDATA%\TokenPulse\tokenpulse.db` — all collected usage and settings.
 - `%LOCALAPPDATA%\TokenPulse\secrets.dpapi` — API keys, encrypted with DPAPI in
   the user's scope. The database itself only stores a non-secret reference key.
 - `%LOCALAPPDATA%\TokenPulse\logs\` — rolling, redacted log files.
