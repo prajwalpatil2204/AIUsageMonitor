@@ -215,11 +215,12 @@ pub fn get_provider_detail(
 
     let stored = map_err(queries::latest_quotas(&db))?;
     let now = chrono::Utc::now();
-    let quotas: Vec<EvaluatedQuota> = stored
+    let mut quotas: Vec<EvaluatedQuota> = stored
         .into_iter()
         .filter(|q| q.provider_id.as_str() == provider_id)
         .map(|q| quota::evaluate_record(q, now, settings.stale_after_secs))
         .collect();
+    map_err(quota::add_forecasts(&db, &mut quotas, now))?;
     let local_consumption = map_err(quota::local_consumption(&db, &provider_id, now))?;
     let quota_history = map_err(queries::quota_history(&db, Some(&provider_id), None, 200))?;
 
