@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the AI Usage Monitor application icon set.
+"""Generate the TokenPulse application icon set.
 
 Produces, from a single vector-ish description of a usage gauge:
   crates/aim-app/icons/32x32.png, 128x128.png, 128x128@2x.png, icon.ico (multi-size)

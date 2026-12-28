@@ -392,7 +392,7 @@ fn collect_custom(ctx: &CollectContext<'_>) -> CollectionResult {
         Ok(resp) => {
             result.state = Some(IntegrationState::Blocked);
             result.message = Some(format!(
-                "{base} responded with HTTP {} to /usage. This endpoint does not expose usage information; AI Usage Monitor will not estimate one.",
+                "{base} responded with HTTP {} to /usage. This endpoint does not expose usage information; TokenPulse will not estimate one.",
                 resp.status
             ));
             result.quotas.push(unavailable_quota(

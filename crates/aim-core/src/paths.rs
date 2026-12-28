@@ -110,10 +110,29 @@ impl PathEnv {
             return PathBuf::from(dir);
         }
         match self.os {
-            HostOs::Windows => self.local_data_dir().join("AIUsageMonitor"),
-            HostOs::MacOs => self.home.join("Library").join("Application Support").join("AIUsageMonitor"),
+            HostOs::Windows => self.local_data_dir().join("TokenPulse"),
+            HostOs::MacOs => self.home.join("Library").join("Application Support").join("TokenPulse"),
             HostOs::Linux => self.local_data_dir().join("ai-usage-monitor"),
         }
+    }
+
+    /// Windows installs made before the rename to TokenPulse kept their data in
+    /// the "AIUsageMonitor" folders. When the new folder is missing and the old
+    /// one exists, the old folder is moved over. Returns true if anything moved.
+    pub fn migrate_legacy_dirs(&self) -> bool {
+        if self.os != HostOs::Windows || self.var("AIM_DATA_DIR").is_some() || self.var("AIM_CONFIG_DIR").is_some() {
+            return false;
+        }
+        let mut moved = false;
+        for (old, new) in [
+            (self.local_data_dir().join("AIUsageMonitor"), self.app_data_dir()),
+            (self.config_dir().join("AIUsageMonitor"), self.app_config_dir()),
+        ] {
+            if !new.exists() && old.exists() && std::fs::rename(&old, &new).is_ok() {
+                moved = true;
+            }
+        }
+        moved
     }
 
     /// The application's own config directory.
@@ -122,8 +141,8 @@ impl PathEnv {
             return PathBuf::from(dir);
         }
         match self.os {
-            HostOs::Windows => self.config_dir().join("AIUsageMonitor"),
-            HostOs::MacOs => self.home.join("Library").join("Application Support").join("AIUsageMonitor"),
+            HostOs::Windows => self.config_dir().join("TokenPulse"),
+            HostOs::MacOs => self.home.join("Library").join("Application Support").join("TokenPulse"),
             HostOs::Linux => self.config_dir().join("ai-usage-monitor"),
         }
     }
@@ -267,7 +286,7 @@ mod tests {
     fn app_dirs_are_per_os() {
         let win = PathEnv::for_test(HostOs::Windows, "C:\\Users\\dev")
             .with_var("LOCALAPPDATA", "C:\\Users\\dev\\AppData\\Local");
-        assert!(win.app_data_dir().ends_with("AIUsageMonitor"));
+        assert!(win.app_data_dir().ends_with("TokenPulse"));
         let linux = PathEnv::for_test(HostOs::Linux, "/home/dev");
         assert!(linux.app_data_dir().ends_with("ai-usage-monitor"));
     }

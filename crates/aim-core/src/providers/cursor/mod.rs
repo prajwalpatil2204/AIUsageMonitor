@@ -192,7 +192,7 @@ fn collect(ctx: &CollectContext<'_>) -> CollectionResult {
                 Some(TOOL_ID),
                 "Monthly included usage",
                 WindowType::Monthly,
-                "Cursor does not expose individual plan quota through any official API. AI Usage Monitor does not scrape the dashboard and does not estimate a percentage.",
+                "Cursor does not expose individual plan quota through any official API. TokenPulse does not scrape the dashboard and does not estimate a percentage.",
                 now,
             )],
             ..Default::default()

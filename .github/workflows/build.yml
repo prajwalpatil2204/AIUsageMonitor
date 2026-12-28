@@ -33,7 +33,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Build
-        run: cargo build --release --locked -p ai-usage-monitor
+        run: cargo build --release --locked -p tokenpulse
 
       - name: Build installer
         shell: pwsh
@@ -41,13 +41,13 @@ jobs:
           choco install nsis -y --no-progress
           $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis -ErrorAction Stop).Source }
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'ai-usage-monitor' }).version
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'tokenpulse' }).version
           $repo = $env:GITHUB_WORKSPACE
           New-Item -ItemType Directory -Force "$repo\release" | Out-Null
           $nsisArgs = @(
             '-V4',
             "-DVERSION=$version",
-            "-DEXE_PATH=$repo\target\release\ai-usage-monitor.exe",
+            "-DEXE_PATH=$repo\target\release\tokenpulse.exe",
             "-DICON_DIR=$repo\crates\aim-app\icons",
             "-DOUT_DIR=$repo\release",
             'crates/aim-app/installer.nsi'
@@ -58,14 +58,14 @@ jobs:
       - name: Upload exe
         uses: actions/upload-artifact@v7
         with:
-          name: ai-usage-monitor-exe
-          path: target/release/ai-usage-monitor.exe
+          name: tokenpulse-exe
+          path: target/release/tokenpulse.exe
 
       - name: Upload installer
         uses: actions/upload-artifact@v7
         with:
-          name: ai-usage-monitor-installer
-          path: release/AIUsageMonitor_*_x64-setup.exe
+          name: tokenpulse-installer
+          path: release/TokenPulse_*_x64-setup.exe
 
   # A version tag, such as v1.2.2, prepares a draft release with the installer
   # that was tested above. Publishing it is done by hand.
@@ -80,17 +80,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: ai-usage-monitor-installer
+          name: tokenpulse-installer
 
       - name: Check that the tag matches the version
-        run: test -f "AIUsageMonitor_${GITHUB_REF_NAME#v}_x64-setup.exe"
+        run: test -f "TokenPulse_${GITHUB_REF_NAME#v}_x64-setup.exe"
 
       # Lets anyone check that the installer was built here from this code.
       - uses: actions/attest@v4
         with:
-          subject-path: AIUsageMonitor_*_x64-setup.exe
+          subject-path: TokenPulse_*_x64-setup.exe
 
-      - run: gh release create "$GITHUB_REF_NAME" AIUsageMonitor_*_x64-setup.exe --draft --verify-tag --generate-notes --title "AI Usage Monitor ${GITHUB_REF_NAME#v}"
+      - run: gh release create "$GITHUB_REF_NAME" TokenPulse_*_x64-setup.exe --draft --verify-tag --generate-notes --title "TokenPulse ${GITHUB_REF_NAME#v}"
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

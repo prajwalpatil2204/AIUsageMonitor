@@ -9,7 +9,7 @@ export { Actions, App, Theme, Views }
 struct NavItem { page: Page, title: string, icon: string }
 
 export component MainWindow inherits Window {
-    title: "AI Usage Monitor";
+    title: "TokenPulse";
     icon: @image-url("../icons/128x128.png");
     preferred-width: 1180px;
     preferred-height: 760px;
@@ -39,7 +39,7 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
-                    Label { text: "AI Usage Monitor"; font-weight: 600; }
+                    Label { text: "TokenPulse"; font-weight: 600; }
                     Label { text: App.sync-text; font-size: 11px; color: Theme.subtle; }
                 }
                 VerticalLayout {
@@ -136,7 +136,7 @@ export component MainWindow inherits Window {
 /// Small panel above the taskbar. It is as tall as its content, up to
 /// `tallest`; Rust resizes the window when `wanted-height` changes.
 export component OverlayWindow inherits Window {
-    title: "AI Usage Monitor overlay";
+    title: "TokenPulse overlay";
     no-frame: true;
     background: Theme.raised;
     default-font-family: "Segoe UI Variable Text";
@@ -267,7 +267,7 @@ component RingView inherits Rectangle {
 /// One ring for each provider, drawn on top of the taskbar. Rust finds the
 /// room for it and decides whether the names fit.
 export component TaskbarWindow inherits Window {
-    title: "AI Usage Monitor rings";
+    title: "TokenPulse rings";
     no-frame: true;
     background: transparent;
     default-font-family: "Segoe UI Variable Text";
@@ -324,7 +324,7 @@ export component TaskbarWindow inherits Window {
 
 /// Every limit of one provider, shown while the pointer is on its ring.
 export component HintWindow inherits Window {
-    title: "AI Usage Monitor details";
+    title: "TokenPulse details";
     no-frame: true;
     background: Theme.raised;
     default-font-family: "Segoe UI Variable Text";

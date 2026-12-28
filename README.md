@@ -1,4 +1,4 @@
-# AI Usage Monitor
+# TokenPulse
 
 A Windows desktop app that shows how much you are using local AI coding tools —
 Claude Code, Codex CLI, OpenCode, Cursor, Windsurf, GitHub Copilot and API
@@ -13,7 +13,7 @@ number; you can turn that off in Settings.
 ## Download
 
 Get the installer from the
-[latest release](https://github.com/prajwalpatil2204/AIUsageMonitor/releases/latest)
+[latest release](https://github.com/prajwalpatil2204/TokenPulse/releases/latest)
 and run it. It works on 64-bit Windows 10 and 11, installs for the current user and
 needs no administrator rights.
 
@@ -88,7 +88,7 @@ Requirements: Windows and Rust 1.95 or newer.
 
 ```powershell
 cargo test --workspace
-cargo build --release -p ai-usage-monitor
+cargo build --release -p tokenpulse
 ```
 
 See [BUILDING.md](docs/BUILDING.md) for the installer, the CLI and testing with

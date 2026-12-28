@@ -1,4 +1,4 @@
-//! AI Usage Monitor: native Windows desktop app by Prajwal Patil.
+//! TokenPulse: native Windows desktop app by Prajwal Patil.
 //!
 //! A thin shell around `aim-core`: it owns the database handle, the background
 //! collection, the tray icon, the overlay and the dashboard. All numbers come
@@ -7,7 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
-compile_error!("AI Usage Monitor is a Windows app; use the aim-cli crate on other systems.");
+compile_error!("TokenPulse is a Windows app; use the aim-cli crate on other systems.");
 
 mod backend;
 mod charts;
@@ -29,6 +29,8 @@ static STARTUP_LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 fn main() {
     let env = PathEnv::from_process();
+    // Move data from the pre-rename "AIUsageMonitor" folders, if any.
+    env.migrate_legacy_dirs();
     let app_data_dir = env.app_data_dir();
     let _ = std::fs::create_dir_all(&app_data_dir);
     let _ = STARTUP_LOG.set(app_data_dir.join("startup.log"));
