@@ -288,6 +288,7 @@ pub fn overlay_blocks(
     overview: &QuotaOverview,
     hidden: &[String],
     compact: bool,
+    advice: bool,
     now: DateTime<Utc>,
 ) -> (ModelRc<QuotaBlock>, String) {
     let shown: Vec<&ProviderQuotaBlock> =
@@ -303,9 +304,22 @@ pub fn overlay_blocks(
     } else {
         (shown.into_iter().take(1).collect(), "No current limits available")
     };
+    let message = match most_room(&shown).filter(|_| advice && message.is_empty()) {
+        Some((name, left)) => format!("Most room now: {name}, {} left", f::percent(Some(left))),
+        None => message.into(),
+    };
     let tightest = overview.most_restrictive_provider.as_deref();
     let blocks = shown.iter().map(|b| quota_block(b, tightest == Some(&b.provider_id), now)).collect();
-    (model(blocks), message.into())
+    (model(blocks), message)
+}
+
+/// The provider to use next: the one with the most left in its fullest limit.
+/// Nothing if there is no choice.
+fn most_room<'a>(blocks: &[&'a ProviderQuotaBlock]) -> Option<(&'a str, f64)> {
+    let known = |b: &&'a ProviderQuotaBlock| Some((b.provider_name.as_str(), b.tightest_remaining_percent?));
+    let rooms: Vec<(&str, f64)> = blocks.iter().filter_map(known).collect();
+    let best = rooms.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (rooms.len() > 1 && best.1 >= 1.0).then_some(best)
 }
 
 /// One ring for each provider, in an order that does not change with the usage.
@@ -561,6 +575,11 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         Some(l) if l <= 25.0 => Tone::Warn,
         Some(_) => Tone::Ok,
     };
+    let room = most_room(&q.providers.iter().collect::<Vec<_>>()).map(|(name, left)| {
+        let hint = format!("{name}, in its fullest limit");
+        let tile = tile("Most room now", format!("{} left", f::percent(Some(left))), hint);
+        with_icon(Tile { tone: Tone::Ok, ..tile }, "\u{e8e1}")
+    });
     let active =
         providers.iter().filter(|p| matches!(p.state, IntegrationState::Active | IntegrationState::Idle)).count();
     let cost = totals_cost(&s.last_7_days, ctx);
@@ -583,8 +602,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         blocks: collect(&q.providers, |b| {
             quota_block(b, q.most_restrictive_provider.as_ref() == Some(&b.provider_id), ctx.now)
         }),
-        side: model(vec![
-            tightest,
+        side: model([Some(tightest), room].into_iter().flatten().chain([
             with_icon(
                 tile("Active integrations", format!("{active} of {}", providers.len()), "Checked in the background"),
                 "\u{e71d}",
@@ -597,7 +615,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
                 ),
                 "\u{e950}",
             ),
-        ]),
+        ]).collect()),
         tiles: model(vec![
             tile("Tokens today", f::tokens(s.today.total_tokens), requests(&s.today)),
             tile("Tokens, 7 days", f::tokens(s.last_7_days.total_tokens), requests(&s.last_7_days)),
@@ -917,6 +935,15 @@ pub fn analytics(a: &AnalyticsResponse, bucket: &str, pages: &Pages, ctx: Contex
         ("Total", true, 0.9),
         ("Cost", true, 1.0),
     ];
+    let project_spec = [
+        ("Project", false, 2.0),
+        ("Most used model", false, 2.0),
+        ("Requests", true, 1.0),
+        ("Tokens", true, 0.9),
+        ("Share", true, 0.8),
+        ("Cost", true, 1.0),
+        ("Last used", true, 1.3),
+    ];
     AnalyticsView {
         tiles: model(vec![
             tile("Requests", f::number(t.requests), change),
@@ -938,6 +965,26 @@ pub fn analytics(a: &AnalyticsResponse, bucket: &str, pages: &Pages, ctx: Contex
         costs: cost_chart(&a.series, bucket, 4),
         providers: bars(a.by_provider.iter().map(|p| (p.display_name.as_str(), p.total_tokens))),
         models: bars(a.by_model.iter().map(|m| (m.display_name.as_str(), m.total_tokens))),
+        projects: table("projects", &project_spec, &a.by_project, page(pages, "projects"), TALL, |p| {
+            let name = p.project.as_deref().unwrap_or("No folder saved");
+            let others = match p.model_count {
+                1 => String::new(),
+                n => format!("and {}", plural(n as i64 - 1, "other model")),
+            };
+            let share = p.totals.total_tokens as f64 / t.total_tokens.max(1) as f64 * 100.0;
+            row(
+                name,
+                vec![
+                    text(name),
+                    titled(&p.top_model, &others),
+                    text(f::number(p.totals.requests)),
+                    text(f::tokens(p.totals.total_tokens)),
+                    text(f::percent(Some(share))),
+                    text(totals_cost(&p.totals, ctx).text),
+                    muted(f::local_date_time(p.totals.last_ts.as_deref())),
+                ],
+            )
+        }),
         table: table("analytics", &spec, &a.by_model, page(pages, "analytics"), TALL, |m| {
             row(
                 m.model_id.as_str(),
@@ -1166,6 +1213,26 @@ mod tests {
         let labels: Vec<String> = hint(&block, None, now).iter().map(|l| l.label.to_string()).collect();
         assert_eq!(labels, ["5-hour limit", "At this pace", "Weekly"]);
         assert!(ring(&block, 0, now).label.contains("may run out in ~1h 20m"));
+    }
+
+    #[test]
+    fn the_provider_with_the_most_room_needs_a_choice() {
+        let block = |name: &str, left: Option<f64>| ProviderQuotaBlock {
+            provider_id: name.into(),
+            provider_name: name.into(),
+            plan: None,
+            account_label: None,
+            quotas: Vec::new(),
+            tightest_remaining_percent: left,
+            tightest_label: None,
+            has_provider_reported_data: true,
+            availability_note: None,
+        };
+        let (claude, codex, free) = (block("Claude", Some(20.0)), block("Codex", Some(82.0)), block("OpenCode", None));
+        assert_eq!(most_room(&[&claude, &codex, &free]), Some(("Codex", 82.0)));
+        assert_eq!(most_room(&[&claude, &free]), None, "only one is known");
+        let empty = block("Claude", Some(0.0));
+        assert_eq!(most_room(&[&empty, &empty]), None, "nothing is left");
     }
 
     #[test]

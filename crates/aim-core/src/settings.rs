@@ -27,6 +27,8 @@ pub struct OverlaySettings {
     pub opacity: f64,
     pub show_reset_times: bool,
     pub show_progress_bars: bool,
+    /// Name the provider with the most left.
+    pub show_most_room: bool,
     /// Provider ids hidden from the overlay and the taskbar (empty = show all).
     pub hidden_providers: Vec<String>,
     /// Overlay scale factor for high-DPI desktops (1.0 = 100%).
@@ -59,6 +61,7 @@ impl Default for OverlaySettings {
             opacity: 0.97,
             show_reset_times: true,
             show_progress_bars: true,
+            show_most_room: true,
             hidden_providers: Vec::new(),
             scale: 1.0,
         }

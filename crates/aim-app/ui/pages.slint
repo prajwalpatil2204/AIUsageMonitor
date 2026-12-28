@@ -453,6 +453,10 @@ export component AnalyticsPage inherits VerticalLayout {
             Bars { bars: root.view.models; }
         }
     }
+    if root.view.projects.rows.length > 0: Card {
+        Heading { title: "Projects"; subtitle: "The folder each tool worked in. Folders with the same name count as one project."; }
+        TableView { table: root.view.projects; }
+    }
     if root.view.table.rows.length > 0: Card {
         Heading { title: "All models"; subtitle: "Costs are estimates unless the provider reported its own."; }
         TableView { table: root.view.table; }
