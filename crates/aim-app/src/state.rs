@@ -179,6 +179,28 @@ fn apply_retention(state: &AppState) {
     }
 }
 
+/// How often the scheduler looks whether the daily update check is due.
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+fn look_for_update(state: &AppState, notify: bool) {
+    // Its own connection, because the pages must not wait for the web request.
+    let found = Database::open(&state.db_path)
+        .and_then(|db| aim_core::updates::check_if_due(&db, &state.http, chrono::Utc::now()));
+    match found {
+        Ok(Some(version)) => {
+            if notify {
+                let title = format!("Version {version} is available");
+                if let Err(e) = win::toast(&title, "Click to open the dashboard and get it.") {
+                    tracing::warn!(error = %e, "notification not shown");
+                }
+            }
+            (state.on_change)();
+        }
+        Ok(None) => {}
+        Err(e) => tracing::info!(error = %e, "update check failed"),
+    }
+}
+
 pub fn start_background_workers(state: &Arc<AppState>) {
     let scheduler = state.clone();
     std::thread::Builder::new()
@@ -196,9 +218,11 @@ fn run_scheduler(state: &AppState) {
     let mut schedule = Schedule::new(state.settings().refresh_interval_secs);
     let mut first = true;
     let mut last_retention: Option<Instant> = None;
+    let mut last_update_check: Option<Instant> = None;
     loop {
         // Read on every tick, so a new interval applies without a restart.
-        schedule.set_interval(state.settings().refresh_interval_secs);
+        let settings = state.settings();
+        schedule.set_interval(settings.refresh_interval_secs);
         if first || schedule.is_due(chrono::Utc::now()) {
             let succeeded = run_collection(state, if first { "startup" } else { "schedule" }, None).is_ok();
             first = false;
@@ -207,6 +231,10 @@ fn run_scheduler(state: &AppState) {
                 last_retention = Some(Instant::now());
                 apply_retention(state);
             }
+        }
+        if settings.check_for_updates && last_update_check.is_none_or(|t| t.elapsed() >= UPDATE_CHECK_INTERVAL) {
+            last_update_check = Some(Instant::now());
+            look_for_update(state, settings.notifications.enabled);
         }
         if let Ok(mut m) = state.monitor.lock() {
             m.next_run_at = Some(schedule.next_run_at(chrono::Utc::now()).to_rfc3339());

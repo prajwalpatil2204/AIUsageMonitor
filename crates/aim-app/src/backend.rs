@@ -300,6 +300,11 @@ pub fn get_quota_overview(state: &AppState) -> CmdResult<QuotaOverview> {
     map_err(engine.quota_overview())
 }
 
+/// A newer version of the app, found by the daily check.
+pub fn get_update(state: &AppState) -> CmdResult<Option<String>> {
+    Ok(aim_core::updates::available(&*lock(state)?))
+}
+
 /// Tokens used today by each provider that has no current limit to show.
 pub fn get_tokens_today(state: &AppState, overview: &QuotaOverview) -> CmdResult<HashMap<String, i64>> {
     let db = lock(state)?;

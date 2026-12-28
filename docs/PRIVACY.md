@@ -18,6 +18,9 @@ AI Usage Monitor is local-first. Concretely:
 
 - Only provider API endpoints you configured (OpenRouter, OpenAI, GitHub, custom
   endpoints), using your stored keys. Usage is reported to you only.
+- Once a day, GitHub's public release page of this app, to learn the newest version
+  number. The request contains nothing about you or your usage; as with every web
+  request, GitHub sees your IP address. Turn it off in Settings, General, Updates.
 
 **Never**
 
