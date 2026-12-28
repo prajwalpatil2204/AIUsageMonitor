@@ -73,6 +73,7 @@ pub struct AnalyticsResponse {
     pub series: Vec<queries::TimeSeriesPoint>,
     pub by_model: Vec<queries::ModelUsageRow>,
     pub by_provider: Vec<queries::ProviderUsageRow>,
+    pub by_project: Vec<queries::ProjectUsageRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -275,6 +276,7 @@ pub fn get_analytics(
     let series = map_err(queries::usage_series(&db, &current, bucket))?;
     let by_model = map_err(queries::usage_by_model(&db, &current))?;
     let by_provider = map_err(queries::usage_by_provider(&db, &current))?;
+    let by_project = map_err(queries::usage_by_project(&db, &current))?;
 
     Ok(AnalyticsResponse {
         totals,
@@ -282,6 +284,7 @@ pub fn get_analytics(
         series,
         by_model,
         by_provider,
+        by_project,
     })
 }
 

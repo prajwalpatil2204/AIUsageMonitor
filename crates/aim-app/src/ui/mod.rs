@@ -433,7 +433,8 @@ impl Ui {
         let overlay = self.overlay.borrow();
         let Some(overlay) = overlay.as_ref() else { return };
         let now = Utc::now();
-        let (blocks, message) = views::overlay_blocks(overview, &self.hidden_providers(), settings.compact, now);
+        let (blocks, message) =
+            views::overlay_blocks(overview, &self.hidden_providers(), settings.compact, settings.show_most_room, now);
         overlay.set_compact(settings.compact);
         overlay.set_bars(settings.show_progress_bars);
         overlay.set_resets(settings.show_reset_times);
@@ -1117,7 +1118,7 @@ impl Ui {
         self.app(|app| app.set_overlay_visible(enabled));
         match id {
             // Content changed: the overlay keeps its place and fits itself.
-            "compact" | "resets" | "bars" => self.show_overlay(false),
+            "compact" | "resets" | "bars" | "most-room" => self.show_overlay(false),
             "overlay" | "topmost" | "anchor" | "monitor" | "opacity" | "scale" => self.show_overlay(true),
             "rings" | "ring-names" | "ring-position" => self.show_rings(),
             "updates" => self.show_update(),

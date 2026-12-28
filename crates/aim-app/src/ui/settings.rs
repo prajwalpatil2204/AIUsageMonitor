@@ -195,6 +195,7 @@ fn overlay(s: &AppSettings, extra: &Extra) -> Columns {
     let look = vec![
         toggle("resets", "Show reset times", "", o.show_reset_times),
         toggle("bars", "Show bars", "", o.show_progress_bars),
+        toggle("most-room", "Show which provider has the most left", "With two or more limits.", o.show_most_room),
     ];
     let shown = extra
         .providers
@@ -388,6 +389,7 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
         ("scale", Value(v)) => s.overlay.scale = *v as f64 / 100.0,
         ("resets", On(on)) => s.overlay.show_reset_times = *on,
         ("bars", On(on)) => s.overlay.show_progress_bars = *on,
+        ("most-room", On(on)) => s.overlay.show_most_room = *on,
         ("rings", On(on)) => s.taskbar.enabled = *on,
         ("ring-names", On(on)) => s.taskbar.show_names = *on,
         ("ring-position", Choice(i)) => s.taskbar.position = RING_POSITIONS[*i].0,
