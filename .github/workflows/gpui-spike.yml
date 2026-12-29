@@ -61,6 +61,23 @@ jobs:
           if (-not $running) { Write-Host "Exit code: $($p.ExitCode)"; exit 1 }
           Stop-Process -Id $p.Id -Force
 
+      - name: Smoke test every page
+        shell: pwsh
+        run: |
+          $exe = "spike/gpui/target/release/tokenpulse-gpui-spike.exe"
+          $results = @()
+          foreach ($page in @("dashboard", "providers", "opencode", "models", "analytics", "sessions", "alerts", "settings")) {
+            $p = Start-Process -FilePath $exe -ArgumentList "--exit-after", "60", "--page", $page -PassThru
+            Start-Sleep -Seconds 6
+            $p.Refresh()
+            $alive = -not $p.HasExited
+            if ($alive) { Stop-Process -Id $p.Id -Force } else { $results += "FAILED: $page exited with code $($p.ExitCode)"; continue }
+            $results += "ok: $page"
+          }
+          $results | Set-Content -Path page-smoke.txt
+          $results | ForEach-Object { Write-Host $_ }
+          if ($results | Where-Object { $_ -like "FAILED*" }) { exit 1 }
+
       - name: Upload spike
         uses: actions/upload-artifact@v7
         with:
@@ -69,4 +86,5 @@ jobs:
             spike/gpui/target/release/tokenpulse-gpui-spike.exe
             spike-memory.txt
             spike-screenshot.png
+            page-smoke.txt
           if-no-files-found: error
