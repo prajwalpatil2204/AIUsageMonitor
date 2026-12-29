@@ -113,6 +113,7 @@ fn limit_card(title: &str, value: &str, detail: &str, fraction: f32) -> impl Int
         .flex()
         .flex_col()
         .flex_1()
+        .min_w(px(0.))
         .gap_2()
         .p_4()
         .rounded_lg()
@@ -157,6 +158,11 @@ fn panel() -> gpui::Div {
         .bg(rgb(CARD))
         .border_1()
         .border_color(rgb(BORDER))
+}
+
+/// A cell of a table. All cells have the same width, and long text is cut.
+fn cell() -> gpui::Div {
+    div().flex_1().min_w(px(0.)).pr_2().truncate()
 }
 
 fn section_title(text: &str) -> impl IntoElement {
@@ -286,7 +292,7 @@ fn dashboard(data: &Snapshot) -> impl IntoElement {
         .map(|l| limit_card(&l.title, &l.value, &l.detail, l.fraction).into_any_element())
         .collect();
     if cards.is_empty() {
-        cards.push(panel().flex_1().child(section_title("Limits")).child(muted("No limits reported yet.")).into_any_element());
+        cards.push(panel().flex_1().min_w(px(0.)).child(section_title("Limits")).child(muted("No limits reported yet.")).into_any_element());
     }
     let (today_tokens, today_cost, series14) = match &data.summary {
         Some(s) => (
@@ -512,7 +518,7 @@ fn models(this: &Spike, focused: bool, cx: &mut Context<Spike>) -> impl IntoElem
     }
     let max_tokens = rows_data.iter().map(|m| m.tokens).fold(0.0_f32, f32::max).max(0.001);
 
-    let header = |text: &'static str| div().flex_1().text_xs().text_color(rgb(MUTED)).child(text);
+    let header = |text: &'static str| cell().text_xs().text_color(rgb(MUTED)).child(text);
 
     let table = if rows_data.is_empty() {
         muted("No models found. Models appear here after a tool has used them.").into_any_element()
@@ -538,12 +544,12 @@ fn models(this: &Spike, focused: bool, cx: &mut Context<Spike>) -> impl IntoElem
                 div()
                     .flex()
                     .py_2()
-                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(m.name.clone()))
-                    .child(div().flex_1().text_color(rgb(MUTED)).child(m.tool.clone()))
-                    .child(div().flex_1().child(format!("{:.1}M", m.input)))
-                    .child(div().flex_1().child(format!("{:.1}M", m.output)))
-                    .child(div().flex_1().child(format!("{:.1}M", m.cache)))
-                    .child(div().flex_1().child(format!("${:.2}", m.cost)))
+                    .child(cell().font_weight(FontWeight::SEMIBOLD).child(m.name.clone()))
+                    .child(cell().text_color(rgb(MUTED)).child(m.tool.clone()))
+                    .child(cell().child(format!("{:.1}M", m.input)))
+                    .child(cell().child(format!("{:.1}M", m.output)))
+                    .child(cell().child(format!("{:.1}M", m.cache)))
+                    .child(cell().child(format!("${:.2}", m.cost)))
             }))
             .into_any_element()
     };
@@ -553,7 +559,7 @@ fn models(this: &Spike, focused: bool, cx: &mut Context<Spike>) -> impl IntoElem
             .flex()
             .items_center()
             .gap_3()
-            .child(div().w(px(140.)).text_xs().text_color(rgb(MUTED)).child(m.name.clone()))
+            .child(div().w(px(180.)).flex_none().truncate().text_xs().text_color(rgb(MUTED)).child(m.name.clone()))
             .child(
                 div()
                     .h(px(8.))
@@ -609,8 +615,8 @@ fn analytics(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
             div()
                 .flex()
                 .gap_4()
-                .child(panel().flex_1().child(section_title("Cost by tool, last 30 days")).child(rows(&this.data.by_provider)))
-                .child(panel().flex_1().child(section_title("Projects, last 30 days")).child(rows(&this.data.projects))),
+                .child(panel().flex_1().min_w(px(0.)).child(section_title("Cost by tool, last 30 days")).child(rows(&this.data.by_provider)))
+                .child(panel().flex_1().min_w(px(0.)).child(section_title("Projects, last 30 days")).child(rows(&this.data.projects))),
         )
 }
 
@@ -621,6 +627,7 @@ fn sessions(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
     let sel = this.session.min(this.data.sessions.len() - 1);
     let list = panel()
         .flex_1()
+        .min_w(px(0.))
         .child(section_title("Recent sessions"))
         .children(this.data.sessions.iter().enumerate().take(SESSION_IDS.len()).map(|(i, s)| {
             div()
@@ -650,6 +657,7 @@ fn sessions(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
     ];
     let detail = panel()
         .flex_1()
+        .min_w(px(0.))
         .child(section_title(&s.title))
         .child(muted(&s.project))
         .child(rows(&info));
@@ -660,6 +668,7 @@ fn sessions(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
 fn alerts(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
     let rules = panel()
         .flex_1()
+        .min_w(px(0.))
         .child(section_title("Rules (sample data, not connected yet)"))
         .children(SAMPLE_RULES.iter().enumerate().map(|(i, (name, detail))| {
             div()
@@ -682,7 +691,7 @@ fn alerts(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
         .flex()
         .gap_4()
         .child(rules)
-        .child(panel().flex_1().child(section_title("Recent (sample)")).child(rows(&SAMPLE_HISTORY)))
+        .child(panel().flex_1().min_w(px(0.)).child(section_title("Recent (sample)")).child(rows(&SAMPLE_HISTORY)))
 }
 
 fn setting_row(label: &str, hint: &str, control: AnyElement) -> impl IntoElement {
@@ -782,6 +791,7 @@ impl Render for Spike {
                     .flex()
                     .flex_col()
                     .w(px(200.))
+                    .flex_none()
                     .h_full()
                     .p_2()
                     .gap_1()
@@ -792,7 +802,9 @@ impl Render for Spike {
                 div()
                     .flex()
                     .flex_col()
+                    // Without a minimum of 0, wide content pushes the page past the window edge.
                     .flex_1()
+                    .min_w(px(0.))
                     .h_full()
                     .p_5()
                     .gap_4()
@@ -827,7 +839,15 @@ impl Render for Spike {
                             ),
                     )
                     .children(error_banner)
-                    .child(content),
+                    // A new page starts at its top, because its id is new.
+                    .child(
+                        div()
+                            .id(("page", current_page as usize))
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
             )
     }
 }

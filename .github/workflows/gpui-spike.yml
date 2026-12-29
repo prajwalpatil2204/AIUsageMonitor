@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = "spike/gpui/target/release/tokenpulse-gpui-spike.exe"
-          $p = Start-Process -FilePath $exe -ArgumentList "--exit-after", "60", "--page", "models" -PassThru
+          $p = Start-Process -FilePath $exe -ArgumentList "--exit-after", "60", "--page", "dashboard" -PassThru
           Start-Sleep -Seconds 10
           # Bring the spike window to the front, so the screenshot shows it and not another window.
           $shell = New-Object -ComObject WScript.Shell
