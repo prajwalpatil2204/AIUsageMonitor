@@ -141,6 +141,12 @@ struct Spike {
     provider_detail: Option<usize>,
     opencode_range: usize,
     opencode_tab: usize,
+    analytics_range: usize,
+    session: usize,
+    alerts_on: [bool; 3],
+    check_interval: usize,
+    start_with_windows: bool,
+    notifications: bool,
 }
 
 impl ModelRow {
@@ -275,7 +281,7 @@ fn dashboard() -> impl IntoElement {
                 .child(limit_card("Codex · primary", "12%", "Resets in 4h 05m · reported", 0.12))
                 .child(limit_card("Today, all tools", "2.4M", "tokens · estimated $6.10", 0.5)),
         )
-        .child(panel().child(div().text_sm().text_color(rgb(MUTED)).child("Tokens, last 14 days (chart comes next)")))
+        .child(panel().child(section_title("Tokens, last 14 days")).child(column_chart(&daily_totals(1))))
 }
 
 fn providers(this: &Spike, cx: &mut Context<Spike>) -> gpui::AnyElement {
@@ -553,6 +559,247 @@ fn models(this: &Spike, focused: bool, cx: &mut Context<Spike>) -> impl IntoElem
         .child(panel().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tokens by model")).child(bars))
 }
 
+// ---- Analytics, Sessions, Alerts, Settings (sample data) ----
+
+static IO14: [f32; 14] = [42., 38., 51., 47., 60., 55., 48., 70., 66., 58., 72., 64., 69., 75.];
+static CACHE14: [f32; 14] = [20., 18., 22., 21., 25., 24., 23., 28., 27., 26., 30., 29., 28., 33.];
+static IO30: [f32; 30] = [30., 28., 35., 40., 38., 36., 42., 39., 44., 41., 47., 45., 40., 38., 42., 46., 50., 44., 41., 39., 43., 48., 52., 47., 45., 42., 49., 53., 50., 55.];
+static CACHE30: [f32; 30] = [14., 13., 16., 15., 17., 16., 18., 17., 19., 18., 20., 19., 18., 17., 19., 20., 22., 21., 19., 18., 20., 22., 24., 23., 21., 20., 23., 25., 24., 26.];
+
+const ARANGES: [&str; 3] = ["7 days", "14 days", "30 days"];
+const ARANGE_IDS: [&str; 3] = ["arange-0", "arange-1", "arange-2"];
+static COST_BY_TOOL: [(&str, &str); 4] = [
+    ("Claude Code", "7.0M · $4.20"),
+    ("Codex CLI", "3.4M · $1.10"),
+    ("OpenCode", "0.9M · $0.55"),
+    ("Gemini CLI", "1.2M · $0.20"),
+];
+static PROJECTS: [(&str, &str); 3] = [("shop-api", "4.6M"), ("web-app", "2.9M"), ("scratch", "0.4M")];
+
+/// (title, tool, project, when, tokens, models, cost)
+static SESSIONS: [(&str, &str, &str, &str, &str, &str, &str); 4] = [
+    ("Refactor auth middleware", "Claude Code", "shop-api", "Today, 10:14", "1.9M", "Claude Sonnet, Claude Haiku", "$1.62"),
+    ("Fix flaky CI test", "Codex CLI", "web-app", "Today, 09:02", "0.8M", "GPT-5 Codex", "$0.44"),
+    ("Write migration script", "OpenCode", "shop-api", "Yesterday, 17:40", "0.5M", "Claude Haiku", "$0.19"),
+    ("Explain build error", "Gemini CLI", "scratch", "Yesterday, 11:05", "0.1M", "Gemini 2.5 Pro", "$0.03"),
+];
+const SESSION_IDS: [&str; 4] = ["session-0", "session-1", "session-2", "session-3"];
+
+static RULES: [(&str, &str); 3] = [
+    ("Claude weekly at 70%", "Warn when a limit reaches 70%"),
+    ("Any limit at 90%", "Warn when a limit reaches 90%"),
+    ("Provider stopped reporting", "Warn when a provider has no new data for 1 hour"),
+];
+const ALERT_IDS: [&str; 3] = ["alert-sw-0", "alert-sw-1", "alert-sw-2"];
+static ALERT_HISTORY: [(&str, &str); 2] = [
+    ("Today, 08:50", "Claude Code weekly limit reached 70%"),
+    ("Yesterday, 16:12", "Codex primary limit reset"),
+];
+
+const INTERVAL_LABELS: [&str; 4] = ["1 min", "2 min", "5 min", "15 min"];
+const INTERVAL_IDS: [&str; 4] = ["int-0", "int-1", "int-2", "int-3"];
+
+/// Token totals per day for the range: 0 = 7 days, 1 = 14 days, 2 = 30 days.
+fn daily_totals(range: usize) -> Vec<f32> {
+    let (io, cache): (&[f32], &[f32]) = match range {
+        0 => (&IO14[7..], &CACHE14[7..]),
+        1 => (&IO14, &CACHE14),
+        _ => (&IO30, &CACHE30),
+    };
+    io.iter().zip(cache.iter()).map(|(a, b)| a + b).collect()
+}
+
+fn section_title(text: &str) -> impl IntoElement {
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).child(text.to_string())
+}
+
+/// Columns scaled to the largest value. Replaces the line chart for now.
+fn column_chart(values: &[f32]) -> impl IntoElement {
+    let max = values.iter().cloned().fold(1.0_f32, f32::max);
+    div()
+        .flex()
+        .items_end()
+        .gap_1()
+        .w_full()
+        .h(px(160.))
+        .children(values.iter().map(|v| {
+            div()
+                .flex_1()
+                .h(relative(v / max))
+                .rounded_sm()
+                .bg(rgb(ACCENT))
+        }))
+}
+
+/// Name and value on each line.
+fn rows(items: &[(&str, &str)]) -> impl IntoElement {
+    div().flex().flex_col().children(items.iter().map(|(name, value)| {
+        div()
+            .flex()
+            .justify_between()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(div().child(name.to_string()))
+            .child(div().text_color(rgb(MUTED)).child(value.to_string()))
+    }))
+}
+
+/// On/off switch. `pick` runs with `index` when clicked.
+fn switch(cx: &mut Context<Spike>, id: &'static str, on: bool, index: usize, pick: fn(&mut Spike, usize)) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(36.))
+        .h(px(20.))
+        .p(px(3.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(if on { ACCENT } else { TRACK }))
+        .child(div().w(px(14.)).h(px(14.)).rounded_full().bg(rgb(0xffffff)).when(on, |d| d.ml(px(16.))))
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            pick(this, index);
+            cx.notify();
+        }))
+}
+
+fn analytics(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
+    let values = daily_totals(this.analytics_range);
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(chips(cx, &ARANGE_IDS, &ARANGES, this.analytics_range, |s, i| s.analytics_range = i))
+        .child(
+            panel()
+                .child(section_title("Token use"))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Showing the last {} days.", values.len())))
+                .child(column_chart(&values)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_4()
+                .child(panel().flex_1().child(section_title("Cost by tool")).child(rows(&COST_BY_TOOL)))
+                .child(panel().flex_1().child(section_title("Projects")).child(rows(&PROJECTS))),
+        )
+}
+
+fn sessions(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
+    let sel = this.session.min(SESSIONS.len() - 1);
+    let list = panel()
+        .flex_1()
+        .child(section_title("Recent sessions"))
+        .children(SESSIONS.iter().enumerate().map(|(i, s)| {
+            div()
+                .id(SESSION_IDS[i])
+                .flex()
+                .flex_col()
+                .p_2()
+                .rounded_md()
+                .cursor_pointer()
+                .when(i == sel, |d| d.bg(rgb(0x23304f)))
+                .hover(|d| d.bg(rgb(0x232836)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(s.0))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {} · {}", s.2, s.1, s.3)))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.session = i;
+                    cx.notify();
+                }))
+        }));
+
+    let s = SESSIONS[sel];
+    let cost = format!("{} (estimate)", s.6);
+    let detail = panel()
+        .flex_1()
+        .child(section_title(s.0))
+        .child(div().text_xs().text_color(rgb(MUTED)).child(s.2.to_string()))
+        .child(rows(&[
+            ("Tool", s.1),
+            ("Started", s.3),
+            ("Tokens", s.4),
+            ("Cost", cost.as_str()),
+            ("Models", s.5),
+        ]));
+
+    div().flex().gap_4().child(list).child(detail)
+}
+
+fn alerts(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
+    let rules = panel()
+        .flex_1()
+        .child(section_title("Rules"))
+        .children(RULES.iter().enumerate().map(|(i, (name, detail))| {
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(*name))
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(*detail)),
+                )
+                .child(switch(cx, ALERT_IDS[i], this.alerts_on[i], i, |s, i| s.alerts_on[i] = !s.alerts_on[i]))
+        }));
+    div()
+        .flex()
+        .gap_4()
+        .child(rules)
+        .child(panel().flex_1().child(section_title("Recent")).child(rows(&ALERT_HISTORY)))
+}
+
+fn setting_row(label: &str, hint: &str, control: gpui::AnyElement) -> impl IntoElement {
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(hint.to_string())),
+        )
+        .child(control)
+}
+
+fn settings(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
+    panel()
+        .child(setting_row(
+            "Check every",
+            "How often your AI tools are read.",
+            chips(cx, &INTERVAL_IDS, &INTERVAL_LABELS, this.check_interval, |s, i| s.check_interval = i).into_any_element(),
+        ))
+        .child(setting_row(
+            "Start with Windows",
+            "Opens in the tray.",
+            switch(cx, "setting-autostart", this.start_with_windows, 0, |s, _| s.start_with_windows = !s.start_with_windows)
+                .into_any_element(),
+        ))
+        .child(setting_row(
+            "Notifications",
+            "Windows notifications for alerts.",
+            switch(cx, "setting-notify", this.notifications, 0, |s, _| s.notifications = !s.notifications).into_any_element(),
+        ))
+        .child(setting_row(
+            "Appearance",
+            "Dark only for now. Light and system themes come with the theme port.",
+            div().text_xs().text_color(rgb(MUTED)).child("Dark").into_any_element(),
+        ))
+        .child(setting_row(
+            "Data folder",
+            "Your history and settings stay on this PC.",
+            div().text_xs().text_color(rgb(MUTED)).child("%LOCALAPPDATA%\\TokenPulse").into_any_element(),
+        ))
+}
+
 fn placeholder(title: &'static str) -> impl IntoElement {
     panel()
         .text_sm()
@@ -593,7 +840,10 @@ impl Render for Spike {
             Page::Providers => providers(self, cx),
             Page::OpenCode => opencode(self, cx).into_any_element(),
             Page::Models => models(self, focused, cx).into_any_element(),
-            other => placeholder(other.title()).into_any_element(),
+            Page::Analytics => analytics(self, cx).into_any_element(),
+            Page::Sessions => sessions(self, cx).into_any_element(),
+            Page::Alerts => alerts(self, cx).into_any_element(),
+            Page::Settings => settings(self, cx).into_any_element(),
         };
 
         div()
@@ -672,6 +922,12 @@ fn main() {
                     provider_detail: None,
                     opencode_range: 1,
                     opencode_tab: 0,
+                    analytics_range: 1,
+                    session: 0,
+                    alerts_on: [true, true, false],
+                    check_interval: 1,
+                    start_with_windows: true,
+                    notifications: true,
                 })
             },
         )
