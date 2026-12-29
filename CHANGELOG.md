@@ -3,10 +3,14 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
-## [1.4.0] — Unreleased
+## [1.5.0] — Unreleased
 
 ### Added
 
+- An MCP server: `TokenPulse.exe --mcp` lets AI tools on this PC ask how much of
+  their limits is left (`get_limits`) and how much they used (`get_usage`). It only
+  reads the local database and has no network access. Settings shows the command
+  or the config entry to paste into the AI tool.
 - Nine more tools: Gemini CLI, Antigravity, GitHub Copilot CLI, Qwen Code, Kimi
   Code, Cline, Roo Code, Kilo Code and Pi. They save tokens but no limits, so they
   appear in the dashboard, the analytics and the sessions, and not in the rings.

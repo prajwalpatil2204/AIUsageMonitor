@@ -246,9 +246,16 @@ fn data_sources(s: &AppSettings, extra: &Extra) -> Columns {
         folder("codex-dir", "Codex folder", &s.codex_dir_override),
         folder("opencode-dir", "OpenCode data folder", &s.opencode_dir_override),
     ];
+    let mut ask = card(
+        "For your AI tools",
+        "They can ask TokenPulse how much of each limit is left, and plan their work.",
+        Vec::new(),
+    );
+    ask.buttons = buttons(&[("copy-mcp-claude", "Copy for Claude Code"), ("copy-mcp-json", "Copy for other tools")]);
+    ask.note = "Claude Code: paste the command into a terminal. Other tools: paste the text into their MCP settings. They can read your limits, token counts and project names, and change nothing.".into();
     (
         vec![card("Integrations", "Turning one off stops reading it. Its history is kept.", rows)],
-        vec![card("Folders", "Only read, never changed.", folders)],
+        vec![card("Folders", "Only read, never changed.", folders), ask],
     )
 }
 
