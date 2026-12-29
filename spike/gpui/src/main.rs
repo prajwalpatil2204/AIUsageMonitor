@@ -422,7 +422,7 @@ fn main() {
                 is_resizable: true,
                 ..Default::default()
             },
-            |_, cx| {
+            move |_, cx| {
                 cx.new(|_| Spike {
                     page: start_page,
                     model_tool: 0,
