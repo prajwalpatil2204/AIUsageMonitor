@@ -1,6 +1,6 @@
 //! Turns aim-core data into the ready-to-show structures of the interface.
 
-use super::gen::*;
+use super::types::*;
 use crate::backend::{AnalyticsResponse, ProviderDetail, ProviderInfo};
 use crate::charts::{self, Plot};
 use crate::format as f;
@@ -14,25 +14,14 @@ use aim_core::types::{Availability, IntegrationState, QuotaRecord, WindowType};
 use aim_core::usage::{DashboardSummary, ModelDirectoryEntry, OpenCodeOverview, SessionDetail};
 use aim_core::util_time::parse_ts;
 use chrono::{DateTime, Utc};
-use slint::{Color, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap};
 
-const BLUE: Color = Color::from_rgb_u8(0x3b, 0x63, 0xf6);
-const GREEN: Color = Color::from_rgb_u8(0x14, 0xb8, 0x8a);
-const AMBER: Color = Color::from_rgb_u8(0xf2, 0xa3, 0x3c);
-const PALETTE: [Color; 6] = [
-    BLUE,
-    GREEN,
-    AMBER,
-    Color::from_rgb_u8(0x8b, 0x5c, 0xf6),
-    Color::from_rgb_u8(0x0e, 0xa5, 0xe9),
-    Color::from_rgb_u8(0xec, 0x5f, 0x8f),
-];
+const PALETTE: [Hue; 6] = [Hue::Blue, Hue::Green, Hue::Amber, Hue::Violet, Hue::Sky, Hue::Pink];
 
 const ROWS_PER_PAGE: usize = 20;
 /// Row heights in logical pixels, with and without a second line.
-const TALL: f32 = 44.0;
-const LOW: f32 = 34.0;
+const TALL: f32 = 40.0;
+const LOW: f32 = 30.0;
 
 /// What every view needs besides its own data.
 #[derive(Clone, Copy)]
@@ -42,24 +31,20 @@ pub struct Context {
     pub estimates: bool,
 }
 
-pub fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(items))
+fn collect<S, T>(items: &[S], map: impl Fn(&S) -> T) -> Vec<T> {
+    items.iter().map(map).collect()
 }
 
-fn collect<S, T: Clone + 'static>(items: &[S], map: impl Fn(&S) -> T) -> ModelRc<T> {
-    model(items.iter().map(map).collect())
-}
-
-pub fn tag(text: impl Into<SharedString>, tone: Tone) -> Tag {
+pub fn tag(text: impl Into<String>, tone: Tone) -> Tag {
     Tag { text: text.into(), tone }
 }
 
-pub fn fact(label: &str, value: impl Into<SharedString>) -> Fact {
+pub fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact { label: label.into(), value: value.into(), tone: Tone::Neutral }
 }
 
-fn tile(label: &str, value: impl Into<SharedString>, hint: impl Into<SharedString>) -> Tile {
-    Tile { label: label.to_uppercase().into(), value: value.into(), hint: hint.into(), ..Default::default() }
+fn tile(label: &str, value: impl Into<String>, hint: impl Into<String>) -> Tile {
+    Tile { label: label.into(), value: value.into(), hint: hint.into(), ..Default::default() }
 }
 
 fn with_icon(mut tile: Tile, icon: &str) -> Tile {
@@ -72,20 +57,20 @@ fn or_dash(text: Option<&str>) -> &str {
 }
 
 /// Shares of a whole for the table columns: (title, right aligned, weight).
-fn columns(spec: &[(&str, bool, f32)]) -> ModelRc<Column> {
+fn columns(spec: &[(&str, bool, f32)]) -> Vec<Column> {
     let total: f32 = spec.iter().map(|c| c.2).sum();
     collect(spec, |(title, right, weight)| Column {
-        title: title.to_uppercase().into(),
+        title: (*title).into(),
         right: *right,
         share: weight / total,
     })
 }
 
-fn text(value: impl Into<SharedString>) -> Cell {
+fn text(value: impl Into<String>) -> Cell {
     Cell { text: value.into(), ..Default::default() }
 }
 
-fn muted(value: impl Into<SharedString>) -> Cell {
+fn muted(value: impl Into<String>) -> Cell {
     Cell { text: value.into(), muted: true, ..Default::default() }
 }
 
@@ -94,7 +79,7 @@ fn titled(title: &str, sub: &str) -> Cell {
 }
 
 fn tagged(tags: Vec<Tag>) -> Cell {
-    Cell { tags: model(tags), ..Default::default() }
+    Cell { tags, ..Default::default() }
 }
 
 /// The first two names, and how many more there are.
@@ -109,8 +94,8 @@ fn name_tags(names: &[String], tone: Tone) -> Cell {
     tagged(tags)
 }
 
-fn row(key: impl Into<SharedString>, cells: Vec<Cell>) -> Row {
-    Row { key: key.into(), selected: false, cells: model(cells) }
+fn row(key: impl Into<String>, cells: Vec<Cell>) -> Row {
+    Row { key: key.into(), selected: false, cells }
 }
 
 /// One page of a table. `page` is moved back when the list became shorter.
@@ -243,12 +228,12 @@ fn quota_row(q: &EvaluatedQuota, now: DateTime<Utc>) -> QuotaRow {
         main: if reset {
             "Reset, no new reading".into()
         } else if known {
-            format!("{} used", f::percent(Some(used))).into()
+            format!("{} used", f::percent(Some(used)))
         } else {
             "Not available".into()
         },
-        left: format!("{} left", f::percent(r.remaining_percent.or(Some(100.0 - used)))).into(),
-        resets_in: if known && resets_at.is_some() { format!("resets in {countdown}").into() } else { "".into() },
+        left: format!("{} left", f::percent(r.remaining_percent.or(Some(100.0 - used)))),
+        resets_in: if known && resets_at.is_some() { format!("resets in {countdown}") } else { "".into() },
         source: source.into(),
         source_tone: match r.availability {
             Availability::Available => Tone::Ok,
@@ -270,10 +255,10 @@ fn quota_block(b: &ProviderQuotaBlock, highlighted: bool, now: DateTime<Utc>) ->
     let current = b.quotas.iter().any(|q| is_known(&q.record));
     QuotaBlock {
         id: b.provider_id.as_str().into(),
-        title: title.to_uppercase().into(),
+        title: title.into(),
         account: b.account_label.as_deref().unwrap_or_default().into(),
         free: match b.tightest_remaining_percent {
-            Some(left) if current => format!("{} left", f::percent(Some(left))).into(),
+            Some(left) if current => format!("{} left", f::percent(Some(left))),
             _ => "".into(),
         },
         note: b.availability_note.as_deref().unwrap_or_default().into(),
@@ -290,11 +275,11 @@ pub fn overlay_blocks(
     compact: bool,
     advice: bool,
     now: DateTime<Utc>,
-) -> (ModelRc<QuotaBlock>, String) {
+) -> (Vec<QuotaBlock>, String) {
     let shown: Vec<&ProviderQuotaBlock> =
         overview.providers.iter().filter(|p| !hidden.contains(&p.provider_id)).collect();
     if shown.is_empty() {
-        return (model(Vec::new()), "No limits to show. Choose the providers in Settings, Overlay.".into());
+        return (Vec::new(), "No limits to show. Choose the providers in Settings, Overlay.".into());
     }
     let has_number = |b: &&ProviderQuotaBlock| b.quotas.iter().any(|q| is_known(&q.record));
     let (shown, message) = if !compact {
@@ -310,7 +295,7 @@ pub fn overlay_blocks(
     };
     let tightest = overview.most_restrictive_provider.as_deref();
     let blocks = shown.iter().map(|b| quota_block(b, tightest == Some(&b.provider_id), now)).collect();
-    (model(blocks), message)
+    (blocks, message)
 }
 
 /// One ring for each provider, in an order that does not change with the usage.
@@ -336,8 +321,8 @@ fn ring(b: &ProviderQuotaBlock, tokens_today: i64, now: DateTime<Utc>) -> Ring {
     let Some(quota) = fullest else {
         let tokens = f::tokens(tokens_today);
         ring.value = f::DASH.into();
-        ring.sub = format!("{tokens} today").into();
-        ring.label = format!("{}: no current limit, {tokens} tokens today", b.provider_name).into();
+        ring.sub = format!("{tokens} today");
+        ring.label = format!("{}: no current limit, {tokens} tokens today", b.provider_name);
         return ring;
     };
     let row = quota_row(quota, now);
@@ -345,10 +330,10 @@ fn ring(b: &ProviderQuotaBlock, tokens_today: i64, now: DateTime<Utc>) -> Ring {
     let percent = f::percent(Some(used(quota)));
     ring.value = percent.strip_suffix('%').filter(|n| n.len() > 2).unwrap_or(&percent).into();
     ring.sub = match quota.record.resets_at.as_deref() {
-        at @ Some(_) if used(quota) >= 100.0 => format!("back in {}", f::countdown_to(at, now)).into(),
+        at @ Some(_) if used(quota) >= 100.0 => format!("back in {}", f::countdown_to(at, now)),
         _ => row.left.clone(),
     };
-    ring.arc = charts::ring(used(quota) / 100.0).into();
+    ring.used = (used(quota) / 100.0).clamp(0.0, 1.0) as f32;
     ring.tone = row.tone;
     ring.stale = row.stale;
     let mut label = format!("{}: {}, {}, {}", b.provider_name, row.main, row.left, row.label);
@@ -409,12 +394,12 @@ pub fn tray_summary(overview: &QuotaOverview) -> String {
 
 struct Layer {
     name: String,
-    color: Color,
+    hue: Hue,
     values: Vec<f64>,
 }
 
-fn layer(name: &str, color: Color, values: Vec<f64>) -> Layer {
-    Layer { name: name.into(), color, values }
+fn layer(name: &str, hue: Hue, values: Vec<f64>) -> Layer {
+    Layer { name: name.into(), hue, values }
 }
 
 fn chart(plot: Plot, layers: &[Layer], labels: &[String], wanted: usize, show: impl Fn(f64) -> String) -> Chart {
@@ -423,9 +408,9 @@ fn chart(plot: Plot, layers: &[Layer], labels: &[String], wanted: usize, show: i
         .zip(&plot.shapes)
         .map(|(l, shape)| Series {
             name: l.name.as_str().into(),
-            color: l.color,
-            line: shape.line.as_str().into(),
-            area: shape.area.as_str().into(),
+            hue: l.hue,
+            line: shape.line.clone(),
+            area: shape.area.clone(),
         })
         .collect();
     let y = (0..=4)
@@ -446,11 +431,11 @@ fn chart(plot: Plot, layers: &[Layer], labels: &[String], wanted: usize, show: i
             lines: collect(layers, |l| HoverLine {
                 name: l.name.as_str().into(),
                 value: show(l.values[i]).into(),
-                color: l.color,
+                hue: l.hue,
             }),
         })
         .collect();
-    Chart { series: model(series), x: model(x), y: model(y), points: model(points), count: labels.len() as i32 }
+    Chart { series, x, y, points }
 }
 
 fn labels(series: &[TimeSeriesPoint], bucket: &str) -> Vec<String> {
@@ -463,9 +448,9 @@ fn values(series: &[TimeSeriesPoint], pick: impl Fn(&TimeSeriesPoint) -> f64) ->
 
 fn usage_chart(series: &[TimeSeriesPoint], bucket: &str, wanted: usize) -> Chart {
     let layers = [
-        layer("Input", BLUE, values(series, |p| p.input_tokens as f64)),
-        layer("Output", GREEN, values(series, |p| p.output_tokens as f64)),
-        layer("Cache", AMBER, values(series, |p| (p.cache_read_tokens + p.cache_write_tokens) as f64)),
+        layer("Input", Hue::Blue, values(series, |p| p.input_tokens as f64)),
+        layer("Output", Hue::Green, values(series, |p| p.output_tokens as f64)),
+        layer("Cache", Hue::Amber, values(series, |p| (p.cache_read_tokens + p.cache_write_tokens) as f64)),
     ];
     let plot = charts::stacked(&layers.each_ref().map(|l| l.values.clone()));
     chart(plot, &layers, &labels(series, bucket), wanted, |v| f::tokens(v.round() as i64))
@@ -473,8 +458,8 @@ fn usage_chart(series: &[TimeSeriesPoint], bucket: &str, wanted: usize) -> Chart
 
 fn cost_chart(series: &[TimeSeriesPoint], bucket: &str, wanted: usize) -> Chart {
     let layers = [
-        layer("Estimate", BLUE, values(series, |p| p.estimated_cost_usd)),
-        layer("Reported", GREEN, values(series, |p| p.reported_cost_usd)),
+        layer("Estimate", Hue::Blue, values(series, |p| p.estimated_cost_usd)),
+        layer("Reported", Hue::Green, values(series, |p| p.reported_cost_usd)),
     ];
     let plot = charts::lines(&layers.each_ref().map(|l| l.values.clone()), None);
     chart(plot, &layers, &labels(series, bucket), wanted, f::usd)
@@ -504,9 +489,9 @@ fn history_chart(records: &[QuotaRecord]) -> Chart {
     let layers: Vec<Layer> = limits
         .into_iter()
         .zip(PALETTE.iter().cycle())
-        .map(|((label, mut line), color)| {
+        .map(|((label, mut line), hue)| {
             line.resize(moments.len(), line.last().copied().unwrap_or(0.0));
-            Layer { name: label.into(), color: *color, values: line }
+            Layer { name: label.into(), hue: *hue, values: line }
         })
         .collect();
     let plot = charts::lines(&layers.iter().map(|l| l.values.clone()).collect::<Vec<_>>(), Some(100.0));
@@ -514,20 +499,18 @@ fn history_chart(records: &[QuotaRecord]) -> Chart {
     chart(plot, &layers, &labels, 2, |v| format!("{v:.0}%"))
 }
 
-fn bars<'a>(rows: impl Iterator<Item = (&'a str, i64)>) -> ModelRc<Bar> {
+fn bars<'a>(rows: impl Iterator<Item = (&'a str, i64)>) -> Vec<Bar> {
     let rows: Vec<(&str, i64)> = rows.filter(|r| r.1 > 0).take(8).collect();
     let max = rows.iter().map(|r| r.1).max().unwrap_or(1) as f32;
-    model(
-        rows.iter()
-            .zip(PALETTE.iter().cycle())
-            .map(|((name, tokens), color)| Bar {
-                name: (*name).into(),
-                value: f::tokens(*tokens).into(),
-                share: *tokens as f32 / max,
-                color: *color,
-            })
-            .collect(),
-    )
+    rows.iter()
+        .zip(PALETTE.iter().cycle())
+        .map(|((name, tokens), hue)| Bar {
+            name: (*name).into(),
+            value: f::tokens(*tokens).into(),
+            share: *tokens as f32 / max,
+            hue: *hue,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -538,9 +521,9 @@ fn model_item(m: &ModelUsageRow, ctx: Context) -> Item {
     Item {
         key: m.model_id.as_str().into(),
         title: m.display_name.as_str().into(),
-        sub: format!("{} · {}", m.provider_id, m.model_id).into(),
+        sub: format!("{} · {}", m.provider_id, m.model_id),
         value: f::tokens(m.total_tokens).into(),
-        value_sub: format!("{} requests · {}", f::number(m.requests), model_cost(m, ctx).text).into(),
+        value_sub: format!("{} requests · {}", f::number(m.requests), model_cost(m, ctx).text),
     }
 }
 
@@ -587,7 +570,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
     let next = status.next_run_at.as_deref().map(|ts| format!(" · next {}", f::relative(Some(ts), ctx.now)));
 
     DashboardView {
-        updated: format!("Updated {}{}", f::relative(status.last_run_at.as_deref().or(s.last_collection_at.as_deref()), ctx.now), next.unwrap_or_default()).into(),
+        updated: format!("Updated {}{}", f::relative(status.last_run_at.as_deref().or(s.last_collection_at.as_deref()), ctx.now), next.unwrap_or_default()),
         reported: if q.any_provider_reported {
             tag("Provider-reported", Tone::Ok)
         } else {
@@ -596,7 +579,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         blocks: collect(&q.providers, |b| {
             quota_block(b, q.most_restrictive_provider.as_ref() == Some(&b.provider_id), ctx.now)
         }),
-        side: model([Some(tightest), room].into_iter().flatten().chain([
+        tiles: [Some(tightest), room].into_iter().flatten().chain([
             with_icon(
                 tile("Active integrations", format!("{active} of {}", providers.len()), "Checked in the background"),
                 "\u{e71d}",
@@ -609,13 +592,11 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
                 ),
                 "\u{e950}",
             ),
-        ]).collect()),
-        tiles: model(vec![
             tile("Tokens today", f::tokens(s.today.total_tokens), requests(&s.today)),
             tile("Tokens, 7 days", f::tokens(s.last_7_days.total_tokens), requests(&s.last_7_days)),
             tile("Cost, 7 days", cost.text, cost.hint.unwrap_or("Estimate from list prices, not your bill".into())),
             tile("Sessions, 24 hours", f::number(s.active_sessions_24h), "With activity"),
-        ]),
+        ]).collect(),
         usage: usage_chart(&s.series_14d, "day", 7),
         show_costs: ctx.estimates,
         costs: cost_chart(&s.series_14d, "day", 3),
@@ -623,14 +604,14 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         providers: collect(&s.providers_7d, |p| Item {
             key: p.provider_id.as_str().into(),
             title: p.display_name.as_str().into(),
-            sub: format!("{} · {} requests", plural(p.model_count, "model"), f::number(p.requests)).into(),
+            sub: format!("{} · {} requests", plural(p.model_count, "model"), f::number(p.requests)),
             value: f::tokens(p.total_tokens).into(),
             value_sub: provider_cost(p, ctx).text.into(),
         }),
         attention: if attention.is_empty() {
             "".into()
         } else {
-            format!("Needs attention: {}. Choose it below for details.", attention.join(", ")).into()
+            format!("Needs attention: {}. Choose it below for details.", attention.join(", "))
         },
         health: provider_cards(providers, ctx),
         disclaimer: s.cost_disclaimer.as_str().into(),
@@ -641,7 +622,7 @@ fn plural(n: i64, word: &str) -> String {
     format!("{} {word}{}", f::number(n), if n == 1 { "" } else { "s" })
 }
 
-pub fn provider_cards(providers: &[ProviderInfo], ctx: Context) -> ModelRc<ProviderCard> {
+pub fn provider_cards(providers: &[ProviderInfo], ctx: Context) -> Vec<ProviderCard> {
     let ability =
         |label: &str, has: bool| Fact { label: label.into(), value: "".into(), tone: if has { Tone::Ok } else { Tone::Neutral } };
     collect(providers, |p| ProviderCard {
@@ -651,12 +632,12 @@ pub fn provider_cards(providers: &[ProviderInfo], ctx: Context) -> ModelRc<Provi
         plan: p.plan.as_deref().unwrap_or_default().into(),
         description: p.description.as_str().into(),
         enabled: p.enabled,
-        abilities: model(vec![
+        abilities: vec![
             ability("Limits", p.capabilities.provider_reported_quota),
             ability("Usage", p.capabilities.local_usage_records),
             ability("Sessions", p.capabilities.session_history),
             ability("Models", p.capabilities.model_breakdown),
-        ]),
+        ],
         message: p.message.as_deref().unwrap_or_default().into(),
         error: p.last_error.as_deref().unwrap_or_default().into(),
         activity: f::activity(p.state, p.last_success_at.as_deref(), p.last_attempt_at.as_deref(), ctx.now).into(),
@@ -713,12 +694,12 @@ pub fn provider(d: &ProviderDetail, snippet: &str, ctx: Context) -> ProviderView
             )
             .into(),
         }),
-        facts: model(facts),
+        facts,
         sources: if info.sources.is_empty() { "Nothing read yet".into() } else { info.sources.join("\n").into() },
         usage: usage_chart(&d.series, "day", 7),
         history: history_chart(&d.quota_history),
         models: collect(&d.models, |m| model_item(m, ctx)),
-        configurable: info.requires_secret || !super::settings::provider_fields(info).is_empty(),
+        fields: super::settings::provider_fields(info),
         needs_secret: info.requires_secret,
         has_secret: info.has_secret,
         docs_url: info.docs_url.as_deref().unwrap_or_default().into(),
@@ -741,12 +722,12 @@ fn split(input: i64, output: i64, cache: i64) -> String {
 pub fn opencode(o: &OpenCodeOverview, pages: &Pages, ctx: Context) -> OpenCodeView {
     let t = &o.overall;
     OpenCodeView {
-        tiles: model(vec![
+        tiles: vec![
             tile("Requests, all time", f::number(t.requests), ""),
             tile("Tokens, all time", f::tokens(t.total_tokens), ""),
             tile("Providers used", f::number(o.providers.len() as i64), "In the chosen period"),
             tile("Models used", f::number(o.models.len() as i64), "In the chosen period"),
-        ]),
+        ],
         blocks: collect(&o.provider_quotas, |b| quota_block(b, false, ctx.now)),
         quota_note: o.quota_note.as_str().into(),
         has_usage: !o.models.is_empty() || !o.sessions.is_empty(),
@@ -759,12 +740,12 @@ pub fn opencode(o: &OpenCodeOverview, pages: &Pages, ctx: Context) -> OpenCodeVi
         } else {
             "All providers and models together.".into()
         },
-        totals: model(vec![
+        totals: vec![
             tile("Requests", f::number(t.requests), ""),
             tile("Input", f::tokens(t.input_tokens), ""),
             tile("Output", f::tokens(t.output_tokens), ""),
             tile("Cache", f::tokens(t.cache_read_tokens + t.cache_write_tokens), ""),
-        ]),
+        ],
         usage: usage_chart(&o.series, "day", 8),
         providers: {
             let spec = [
@@ -883,12 +864,12 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context) -> Mo
         ("Last used", true, 1.6),
     ];
     ModelsView {
-        tiles: model(vec![
+        tiles: vec![
             tile("Models", f::number(shown.len() as i64), ""),
             tile("Tokens", f::tokens(sum(|m| m.total_tokens)), ""),
             tile("Requests", f::number(requests), ""),
             tile("Cost", cost.text, cost.hint.unwrap_or("Estimated where nothing is reported".into())),
-        ]),
+        ],
         table: table("models", &spec, shown, page(pages, "models"), TALL, |m| {
             let cost =
                 f::cost(m.reported_cost_usd, m.estimated_cost_usd, m.requests, m.unpriced_requests, ctx.estimates);
@@ -939,7 +920,7 @@ pub fn analytics(a: &AnalyticsResponse, bucket: &str, pages: &Pages, ctx: Contex
         ("Last used", true, 1.3),
     ];
     AnalyticsView {
-        tiles: model(vec![
+        tiles: vec![
             tile("Requests", f::number(t.requests), change),
             tile(
                 "Tokens",
@@ -952,8 +933,8 @@ pub fn analytics(a: &AnalyticsResponse, bucket: &str, pages: &Pages, ctx: Contex
                 cost.text,
                 cost.hint.unwrap_or_else(|| format!("{} of it reported by providers", f::usd(t.reported_cost_usd))),
             ),
-        ]),
-        per: format!("Per {bucket}").into(),
+        ],
+        per: format!("Per {bucket}"),
         usage: usage_chart(&a.series, bucket, 4),
         show_costs: ctx.estimates,
         costs: cost_chart(&a.series, bucket, 4),
@@ -1014,7 +995,7 @@ pub fn sessions(list: &[SessionRow], detail: Option<&SessionDetail>, pages: &Pag
         session_table("sessions", list, page(pages, "sessions"), detail.map(|d| d.session_id.as_str()), ctx);
     table.clickable = true;
     let mut view = SessionsView {
-        tiles: model(vec![
+        tiles: vec![
             tile(
                 "Sessions",
                 f::number(list.len() as i64),
@@ -1023,7 +1004,7 @@ pub fn sessions(list: &[SessionRow], detail: Option<&SessionDetail>, pages: &Pag
             tile("Requests", f::number(requests), ""),
             tile("Tokens", f::tokens(list.iter().map(|s| s.total_tokens).sum()), ""),
             tile("Cost", cost.text, cost.hint.unwrap_or("Estimate from list prices".into())),
-        ]),
+        ],
         table,
         ..Default::default()
     };
@@ -1031,7 +1012,7 @@ pub fn sessions(list: &[SessionRow], detail: Option<&SessionDetail>, pages: &Pag
         let s = d.session.as_ref();
         view.has_detail = true;
         view.detail_id = d.session_id.as_str().into();
-        view.detail_facts = model(vec![
+        view.detail_facts = vec![
             fact("Title", or_dash(s.and_then(|s| s.title.as_deref()))),
             fact("Tool", or_dash(s.map(|s| s.tool_name.as_str()))),
             fact("Project", or_dash(s.and_then(|s| s.project.as_deref()))),
@@ -1040,7 +1021,7 @@ pub fn sessions(list: &[SessionRow], detail: Option<&SessionDetail>, pages: &Pag
             fact("Requests", f::number(d.totals.requests)),
             fact("Tokens", f::tokens(d.totals.total_tokens)),
             fact("Cost", totals_cost(&d.totals, ctx).text),
-        ]);
+        ];
         view.detail_models = collect(&d.models, |m| model_item(m, ctx));
     }
     view
@@ -1133,7 +1114,6 @@ pub fn sync_table(list: &[SyncHistoryRow], pages: &Pages) -> Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slint::Model;
 
     fn context() -> Context {
         Context { now: aim_core::util_time::parse_ts("2026-12-27T12:00:00Z").unwrap(), estimates: true }
@@ -1246,7 +1226,7 @@ mod tests {
         let shown = ring_of(vec![record("Weekly", Some(17.0), ok, at), record("5-hour limit", Some(31.0), ok, at)]);
         assert_eq!((shown.value.as_str(), shown.sub.as_str()), ("31%", "69% left"));
         assert_eq!(shown.label, "Claude: 31% used, 69% left, 5-hour limit, resets in 3h 12m");
-        assert!(!shown.arc.is_empty());
+        assert!((shown.used - 0.31).abs() < 1e-6);
 
         let free = block(vec![record("Weekly", Some(80.0), ok, at), record("Free models", None, Availability::Unavailable, at)]);
         let lines: Vec<String> =
@@ -1262,7 +1242,7 @@ mod tests {
             record("Weekly", Some(0.0), Availability::Reset, at),
         ] {
             let empty = ring_of(vec![unknown]);
-            assert_eq!((empty.value.as_str(), empty.sub.as_str(), empty.arc.as_str()), (f::DASH, "1.5K today", ""));
+            assert_eq!((empty.value.as_str(), empty.sub.as_str(), empty.used), (f::DASH, "1.5K today", 0.0));
         }
     }
 
@@ -1275,10 +1255,10 @@ mod tests {
             record("5-hour", None, ok, "2026-12-27T08:00:00Z"),
             record("5-hour", Some(50.0), ok, "2026-12-27T11:00:00Z"),
         ]);
-        assert_eq!(chart.count, 3);
-        assert_eq!(chart.series.row_count(), 2);
+        assert_eq!(chart.points.len(), 3);
+        assert_eq!(chart.series.len(), 2);
         let middle: Vec<String> =
-            chart.points.row_data(1).unwrap().lines.iter().map(|l| format!("{} {}", l.name, l.value)).collect();
+            chart.points[1].lines.iter().map(|l| format!("{} {}", l.name, l.value)).collect();
         assert_eq!(middle, ["5-hour 40%", "Weekly 12%"]);
     }
 

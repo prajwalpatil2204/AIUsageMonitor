@@ -12,7 +12,6 @@ name = "tokenpulse"
 path = "src/main.rs"
 
 [build-dependencies]
-slint-build = "=1.19.1"
 winresource = "0.1"
 
 [dependencies]
@@ -22,24 +21,11 @@ chrono.workspace = true
 tracing.workspace = true
 notify.workspace = true
 raw-window-handle = "0.6"
-
-# Drawn by Slint's software renderer: no browser engine and no GPU context, so
-# the app stays at a few megabytes of memory. The version is pinned because
-# `unstable-winit-030` (needed to create the overlay without stealing focus)
-# is not covered by Slint's stability promise.
-[dependencies.slint]
-version = "=1.19.1"
-default-features = false
-features = [
-  "std",
-  "compat-1-18",
-  "backend-winit",
-  "renderer-software",
-  "accessibility",
-  "system-tray",
-  "raw-window-handle-06",
-  "unstable-winit-030",
-]
+futures = { version = "0.3", default-features = false, features = ["std"] }
+unicode-segmentation = "1"
+# Draws the dashboard. Pinned, because its minor versions change the interface.
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = "=0.3.0"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
@@ -49,15 +35,18 @@ features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_GdiPlus",
   "Win32_Security",
   "Win32_System_Com",
   "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
   "Win32_UI_Controls_Dialogs",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
