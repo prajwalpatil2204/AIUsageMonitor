@@ -641,17 +641,18 @@ fn sessions(this: &Spike, cx: &mut Context<Spike>) -> impl IntoElement {
         }));
 
     let s = &this.data.sessions[sel];
+    let info: Vec<(String, String)> = vec![
+        ("Tool".to_string(), s.tool.clone()),
+        ("Last activity".to_string(), s.when.clone()),
+        ("Tokens".to_string(), s.tokens.clone()),
+        ("Cost".to_string(), format!("{} (estimate)", s.cost)),
+        ("Models".to_string(), s.models.clone()),
+    ];
     let detail = panel()
         .flex_1()
         .child(section_title(&s.title))
         .child(muted(&s.project))
-        .child(rows(&[
-            ("Tool", s.tool.clone()),
-            ("Last activity", s.when.clone()),
-            ("Tokens", s.tokens.clone()),
-            ("Cost", format!("{} (estimate)", s.cost)),
-            ("Models", s.models.clone()),
-        ]));
+        .child(rows(&info));
 
     div().flex().gap_4().child(list).child(detail).into_any_element()
 }
