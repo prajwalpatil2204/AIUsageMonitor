@@ -9,6 +9,8 @@ export global Theme {
 
     out property <color> surface: dark ? #0d1017 : #f6f7fb;
     out property <color> raised: dark ? #151a24 : #ffffff;
+    /// Windows 11 content layer: sits on the base colour, cards sit on it.
+    out property <color> layer: dark ? #11151d : #fbfbfd;
     out property <color> sunken: dark ? #0a0d13 : #eceff6;
     out property <color> border: dark ? #232a38 : #e2e6f0;
     out property <color> border-strong: dark ? #313a4c : #cfd6e6;
@@ -93,7 +95,7 @@ export component Btn inherits Rectangle {
     height: small ? 26px : 32px;
     vertical-stretch: 0;
     horizontal-stretch: 0;
-    border-radius: 8px;
+    border-radius: 4px;
     border-width: keys.has-focus ? 2px : ghost ? 0px : 1px;
     border-color: keys.has-focus ? Theme.brand : selected ? Theme.brand.with-alpha(0.45) : primary ? transparent : Theme.border-strong;
     background: primary ? (touch.has-hover ? #4d73ff : #3b63f6)
@@ -138,7 +140,7 @@ export component Badge inherits Rectangle {
     horizontal-stretch: 0;
     vertical-stretch: 0;
     min-width: 0px;
-    border-radius: 10px;
+    border-radius: 4px;
     border-width: 1px;
     border-color: tag.tone == Tone.neutral ? Theme.border-strong : ink.with-alpha(0.38);
     background: tag.tone == Tone.neutral ? Theme.text.with-alpha(0.04) : ink.with-alpha(0.11);

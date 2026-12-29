@@ -29,8 +29,7 @@ export component MainWindow inherits Window {
     VerticalLayout {
         Rectangle {
             height: 52px;
-            background: Theme.raised;
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            background: Theme.surface;
             HorizontalLayout {
                 padding-left: 18px;
                 padding-right: 18px;
@@ -53,10 +52,11 @@ export component MainWindow inherits Window {
             }
         }
         HorizontalLayout {
+            padding-right: 8px;
+            padding-bottom: 8px;
             Rectangle {
                 width: 200px;
-                background: Theme.raised;
-                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+                background: Theme.surface;
                 VerticalLayout {
                     padding: 10px;
                     spacing: 3px;
@@ -71,11 +71,19 @@ export component MainWindow inherits Window {
                         { page: Page.settings, title: "Settings", icon: "\u{e713}" },
                     ]: nav := Rectangle {
                         property <bool> current: App.page == item.page || (App.page == Page.provider && item.page == Page.providers);
-                        height: 38px;
-                        border-radius: 8px;
+                        height: 36px;
+                        border-radius: 4px;
                         border-width: keys.has-focus ? 2px : 0px;
                         border-color: Theme.brand;
-                        background: current ? Theme.brand.with-alpha(0.14) : area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+                        background: current ? Theme.text.with-alpha(0.07) : area.has-hover ? Theme.text.with-alpha(0.04) : transparent;
+                        Rectangle {
+                            x: 0px;
+                            width: 3px;
+                            height: parent.height * 0.5;
+                            y: parent.height * 0.25;
+                            border-radius: 2px;
+                            background: nav.current ? Theme.brand : transparent;
+                        }
                         accessible-role: tab;
                         accessible-label: item.title;
                         accessible-item-selected: current;
@@ -105,8 +113,14 @@ export component MainWindow inherits Window {
                     Paragraph { text: App.monitor-text; font-size: 11px; color: Theme.subtle; }
                 }
             }
-            scroll := ScrollView {
+            Rectangle {
                 horizontal-stretch: 1;
+                background: Theme.layer;
+                border-radius: 8px;
+                clip: true;
+                scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
                 content-width: self.visible-width;
                 VerticalLayout {
                     padding: 20px;
@@ -127,6 +141,7 @@ export component MainWindow inherits Window {
                     if App.page == Page.sessions: SessionsPage { }
                     if App.page == Page.alerts: AlertsPage { }
                     if App.page == Page.settings: SettingsPage { }
+                }
                 }
             }
         }
