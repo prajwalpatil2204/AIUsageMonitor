@@ -3,7 +3,7 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
-## [1.5.0] — Unreleased
+## [1.5.0] — 2026-12-29
 
 ### Added
 
@@ -22,7 +22,7 @@ called AI Usage Monitor; the entries below keep that name.
 - Tokens per minute in the info box of a ring.
 - An optional keyboard shortcut that shows and hides the overlay.
 
-## [1.3.2] — Unreleased
+## [1.3.2] — 2026-12-29
 
 ### Fixed
 
