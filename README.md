@@ -1,8 +1,8 @@
 # TokenPulse
 
 A Windows desktop app that shows how much you are using local AI coding tools —
-Claude Code, Codex CLI, OpenCode, Cursor, Windsurf, GitHub Copilot and API
-providers — and how close you are to your subscription quota, with rings on the
+Claude Code, Codex CLI, OpenCode, Gemini CLI, Antigravity, Cline, Cursor, GitHub
+Copilot and more — and how close you are to your subscription quota, with rings on the
 taskbar, an always-on-top overlay, tray icon and threshold alerts.
 
 **Everything runs locally.** Usage data is read from files and SQLite databases
@@ -89,6 +89,21 @@ logs, exports or the database (only a `secret_ref` lookup key is stored).
 | Windsurf | Optional `usageUrl` endpoint | Only when configured |
 | GitHub Copilot | `api.github.com` premium-request endpoints | Included premium requests/credits |
 | Custom OpenAI-compatible | Any `/v1/usage`-style endpoint (`baseUrl`) | As reported |
+
+These tools save how many tokens each request used, but no limits. They appear in
+the dashboard, the analytics and the sessions, and not in the rings:
+
+| Tool | Data source |
+| --- | --- |
+| Gemini CLI | `~/.gemini/tmp/*/chats` |
+| Antigravity | Conversation databases under `~/.gemini` |
+| GitHub Copilot CLI | `~/.copilot/session-state` |
+| Qwen Code | `~/.qwen/projects/*/chats` |
+| Kimi Code, Kimi CLI | `~/.kimi-code/sessions`, `~/.kimi/sessions` |
+| Cline | Tasks in VS Code, Cursor, Windsurf and VSCodium, and `~/.cline/data` |
+| Roo Code | Tasks in VS Code, Cursor, Windsurf and VSCodium |
+| Kilo Code | `~/.local/share/kilo/kilo.db` |
+| Pi | `~/.pi/agent/sessions` |
 
 Disconnected providers keep their collected history (configurable), and the app
 tells you when a provider's data has gone stale.

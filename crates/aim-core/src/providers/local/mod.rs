@@ -10,10 +10,34 @@ use crate::providers::claude::project_label_from_cwd;
 use crate::providers::{not_detected, CollectContext, ProviderAdapter};
 use crate::types::*;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const TOOLS: &[&LocalTool] = &[];
+mod antigravity;
+mod copilot_cli;
+mod gemini;
+mod kilo;
+mod kimi;
+mod pi;
+mod qwen;
+mod vscode_tasks;
+
+pub const TOOLS: &[&LocalTool] = &[
+    &gemini::TOOL,
+    &antigravity::TOOL,
+    &copilot_cli::TOOL,
+    &qwen::TOOL,
+    &kimi::TOOL,
+    &vscode_tasks::CLINE,
+    &vscode_tasks::ROO,
+    &kilo::TOOL,
+    &pi::TOOL,
+];
+
+const UNKNOWN: &str = "unknown";
+/// Conversations are read as a whole when a tool saves them as one JSON text.
+const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct LocalTool {
     /// Used as the id of the integration and of the tool.
@@ -163,6 +187,46 @@ fn file_state(file: &Path) -> Option<FileCursor> {
     Some(state)
 }
 
+/// A token count. Some tools write it as a decimal number.
+fn count(value: &Value, field: &str) -> i64 {
+    let value = value.get(field);
+    value.and_then(Value::as_i64).or_else(|| Some(value?.as_f64()? as i64)).unwrap_or(0).max(0)
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value.get(field).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// The company behind a model, for tools that do not save who served a request.
+fn maker(model: &str) -> &'static str {
+    const MAKERS: &[(&str, &str)] = &[
+        ("claude", "anthropic"),
+        ("gpt", "openai"),
+        ("codex", "openai"),
+        ("o1", "openai"),
+        ("o3", "openai"),
+        ("o4", "openai"),
+        ("gemini", "google"),
+        ("gemma", "google"),
+        ("grok", "xai"),
+        ("deepseek", "deepseek"),
+        ("qwen", "alibaba"),
+        // The names Qwen Code gives the models of a Qwen account.
+        ("coder-model", "alibaba"),
+        ("vision-model", "alibaba"),
+        ("kimi", "moonshot"),
+        ("glm", "zai"),
+        ("minimax", "minimax"),
+        ("mistral", "mistral"),
+        ("codestral", "mistral"),
+        ("devstral", "mistral"),
+    ];
+    let model = model.to_ascii_lowercase();
+    // "anthropic/claude-sonnet-4.5" and "us.anthropic.claude-sonnet-4-5"
+    let starts = |start: &str| model.split(['/', '.']).any(|part| part.starts_with(start));
+    MAKERS.iter().find(|(start, _)| starts(start)).map_or(UNKNOWN, |(_, maker)| *maker)
+}
+
 fn add_call(
     tool: &LocalTool,
     call: Call,
@@ -269,6 +333,16 @@ mod tests {
             now: Utc::now(),
             cursors: &known.iter().map(|c| (c.path.clone(), c.clone())).collect(),
         })
+    }
+
+    #[test]
+    fn counts_and_makers() {
+        let value = serde_json::json!({"a": 5, "b": 7.0, "c": -3, "d": "x"});
+        assert_eq!(["a", "b", "c", "d", "e"].map(|field| count(&value, field)), [5, 7, 0, 0, 0]);
+        assert_eq!(maker("anthropic/claude-sonnet-4.5"), "anthropic");
+        assert_eq!(maker("us.anthropic.claude-sonnet-4-5-v1:0"), "anthropic");
+        assert_eq!(maker("gpt-5.5"), "openai");
+        assert_eq!(maker("my-own-model"), "unknown");
     }
 
     #[test]
