@@ -2,6 +2,7 @@
 //! autostart, single instance, theme and file dialogs.
 
 use aim_core::settings::{MonitorPreference, OverlayAnchor, OverlaySettings, OverlayShortcut};
+use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -9,14 +10,14 @@ use std::thread::JoinHandle;
 use windows::core::{w, Result, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Win32::Foundation::{
-    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
+    GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -37,10 +38,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, MessageBoxW, PeekMessageW, PostThreadMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST,
-    HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WM_HOTKEY,
-    WM_QUIT, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetCursorPos, GetMessageW, GetWindowRect, IsIconic, MessageBoxW, PeekMessageW, PostThreadMessageW, SetWindowPos,
+    HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_SHOWNORMAL, WM_HOTKEY, WM_QUIT,
 };
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
@@ -336,116 +336,78 @@ fn escape_xml(text: &str) -> String {
 // Windows
 // ---------------------------------------------------------------------------
 
-pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
-    let handle = window.window_handle();
-    match handle.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+/// The Windows handle of a GPUI window, as a number that can be kept.
+pub fn handle_of(window: &Window) -> Option<isize> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
     }
 }
 
-pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
+pub fn set_dark_title_bar(handle: isize, dark: bool) {
     let value = BOOL::from(dark);
+    let hwnd = HWND(handle as *mut _);
     let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const value).cast(), 4) };
 }
 
-pub fn bring_to_front(hwnd: HWND) {
-    let _ = unsafe { SetForegroundWindow(hwnd) };
-}
-
-/// Makes a tool window: no taskbar button, and it never takes keyboard focus.
-pub fn style_panel(hwnd: HWND) {
-    unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let wanted = style & !(WS_EX_APPWINDOW.0 as isize) | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
-        if style != wanted {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
-        }
+unsafe fn info_of(monitor: HMONITOR) -> Option<(MONITORINFO, f64)> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+        return None;
     }
+    let (mut dpi, mut dpi_y) = (96u32, 96u32);
+    let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    Some((info, dpi as f64 / 96.0))
 }
 
-/// Rounded corners, as far as this version of Windows has them.
-pub fn round_corners(hwnd: HWND) {
-    let round = DWMWCP_ROUND;
-    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4) };
-}
-
-/// A tool window with rounded corners and the chosen opacity.
-pub fn style_overlay(hwnd: HWND, opacity: f64) {
-    style_panel(hwnd);
-    round_corners(hwnd);
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
-        let alpha = (opacity.clamp(0.2, 1.0) * 255.0).round() as u8;
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
-    }
-}
-
-/// Centers a window in the work area of its monitor, and shrinks it when it is
-/// larger than that.
-pub fn center(hwnd: HWND) {
-    unsafe {
-        let mut rect = RECT::default();
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if GetWindowRect(hwnd, &mut rect).is_err() || !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
-        }
-        let work = info.rcWork;
-        let (w, h) = ((rect.right - rect.left).min(work.right - work.left), (rect.bottom - rect.top).min(work.bottom - work.top));
-        let (x, y) = (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2);
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
-    }
+/// A place in the middle of the main monitor, without the taskbar, for a window
+/// that wants this size: left, top, width and height in logical pixels.
+pub fn centered(width: f64, height: f64) -> (f64, f64, f64, f64) {
+    /// Title bar and edges, which are not part of the size.
+    const FRAME: (f64, f64) = (16.0, 40.0);
+    let monitor = unsafe { info_of(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)) };
+    let Some((info, factor)) = monitor else { return (40.0, 40.0, width, height) };
+    let logical = |v: i32| v as f64 / factor;
+    let work = info.rcWork;
+    let (room_x, room_y) = (logical(work.right - work.left), logical(work.bottom - work.top));
+    let (w, h) = (width.min(room_x - FRAME.0), height.min(room_y - FRAME.1));
+    let x = logical(work.left) + (room_x - w) / 2.0;
+    let y = logical(work.top) + (room_y - h - FRAME.1) / 2.0;
+    (x, y, w, h)
 }
 
 /// The area of the monitor a window is on, and its scaling.
 pub fn monitor_of(hwnd: HWND) -> Option<(RECT, f64)> {
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return None;
-        }
-        let (mut dpi, mut dpi_y) = (96u32, 96u32);
-        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-        Some((info.rcMonitor, dpi as f64 / 96.0))
+        let (info, factor) = info_of(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY))?;
+        Some((info.rcMonitor, factor))
     }
 }
 
-fn topmost(on: bool) -> HWND {
-    if on {
-        HWND_TOPMOST
-    } else {
-        HWND_NOTOPMOST
-    }
+/// Shows the overlay without giving it the keyboard, above other windows or not.
+pub fn show_overlay(hwnd: HWND, on_top: bool) {
+    let level = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    let _ = unsafe { SetWindowPos(hwnd, Some(level), 0, 0, 0, 0, flags) };
 }
 
-/// Puts the overlay at its anchor, inside the work area of the chosen monitor.
-/// `width` and `height` are logical pixels; returns the scaling of that monitor.
-pub fn anchor_overlay(hwnd: HWND, settings: &OverlaySettings, width: f64, height: f64) -> f64 {
+/// The work area of the monitor chosen for the overlay, and its scaling.
+pub fn overlay_monitor(settings: &OverlaySettings) -> Option<(RECT, f64)> {
+    let mut point = POINT::default();
     unsafe {
-        let mut point = POINT::default();
         let monitor = match settings.monitor {
             MonitorPreference::FollowCursor if GetCursorPos(&mut point).is_ok() => {
                 MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
             }
             _ => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
         };
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return 1.0;
-        }
-        let (mut dpi, mut dpi_y) = (96u32, 96u32);
-        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-        let factor = dpi as f64 / 96.0;
-        let (w, h) = ((width * factor).round() as i32, (height * factor).round() as i32);
-        let (x, y) = anchored_position(info.rcWork, settings.anchor, w, h, (12.0 * factor) as i32);
-        let _ = SetWindowPos(hwnd, Some(topmost(settings.always_on_top)), x, y, w, h, SWP_NOACTIVATE);
-        factor
+        let (info, factor) = info_of(monitor)?;
+        Some((info.rcWork, factor))
     }
 }
 
-fn anchored_position(work: RECT, anchor: OverlayAnchor, w: i32, h: i32, margin: i32) -> (i32, i32) {
+/// Where the overlay goes. All sizes are physical pixels.
+pub fn anchored_position(work: RECT, anchor: OverlayAnchor, w: i32, h: i32, margin: i32) -> (i32, i32) {
     let x = match anchor {
         OverlayAnchor::BottomRight => work.right - w - margin,
         OverlayAnchor::BottomLeft => work.left + margin,
@@ -454,35 +416,29 @@ fn anchored_position(work: RECT, anchor: OverlayAnchor, w: i32, h: i32, margin: 
     (x, work.bottom - h - margin)
 }
 
-pub fn size_of(hwnd: HWND) -> Option<(i32, i32)> {
+pub fn rect_of(hwnd: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
-    Some((rect.right - rect.left, rect.bottom - rect.top))
+    Some(rect)
 }
 
-/// Changes the height only. The bottom edge stays where it is, also when the
-/// user moved the overlay.
-pub fn resize_overlay(hwnd: HWND, settings: &OverlaySettings, height: f64, factor: f64) {
-    unsafe {
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_err() {
-            return;
-        }
-        let h = (height * factor).round() as i32;
-        let insert = Some(topmost(settings.always_on_top));
-        let _ = SetWindowPos(hwnd, insert, rect.left, rect.bottom - h, rect.right - rect.left, h, SWP_NOACTIVATE);
-    }
+/// True while a window is only a button on the taskbar.
+pub fn is_minimized(handle: isize) -> bool {
+    unsafe { IsIconic(HWND(handle as *mut _)) }.as_bool()
 }
 
 // ---------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------
 
-/// Opens a folder, a file or an https address with its default app.
+/// Opens a folder, a file or an https address with its default app. Windows may
+/// handle other messages meanwhile, so this has a thread of its own.
 pub fn open(target: &str) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-    }
+    let target = HSTRING::from(target);
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    });
 }
 
 /// Asks for a database file. Blocks, so it must not run on the UI thread.
@@ -505,10 +461,14 @@ pub fn pick_database() -> Option<String> {
     Some(String::from_utf16_lossy(&file[..end]))
 }
 
+/// Shows an error and waits until it is closed. The box has its own thread, so
+/// that this one handles no messages in the middle of something else.
 pub fn error_box(message: &str) {
-    unsafe {
-        MessageBoxW(None, &HSTRING::from(message), &HSTRING::from(APP_NAME), MB_ICONERROR);
-    }
+    let message = HSTRING::from(message);
+    let shown = std::thread::spawn(move || unsafe {
+        MessageBoxW(None, &message, &HSTRING::from(APP_NAME), MB_ICONERROR);
+    });
+    let _ = shown.join();
 }
 
 #[cfg(test)]

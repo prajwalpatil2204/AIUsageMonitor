@@ -12,8 +12,12 @@ compile_error!("TokenPulse is a Windows app; use the aim-cli crate on other syst
 mod backend;
 mod charts;
 mod format;
+mod native;
+mod overlay;
+mod rings;
 mod state;
 mod taskbar;
+mod tray;
 mod ui;
 mod win;
 
@@ -26,6 +30,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 static STARTUP_LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Opens the dashboard at a page: "--page models" or "--page settings/3".
+const PAGE_ARG: &str = "--page";
 
 /// Started by an AI tool instead of the user: answers its questions, see
 /// `aim_core::mcp`. No window opens, and an app that already runs is left alone.
@@ -116,7 +123,8 @@ fn run(env: PathEnv, app_data_dir: &Path, upgraded: bool) -> Result<(), String> 
     }
 
     let autostarted = std::env::args().any(|arg| arg == win::MINIMIZED_ARG);
-    ui::run(state, autostarted).map_err(|e| format!("Could not start the window system: {e}"))
+    let page = std::env::args().skip_while(|arg| arg != PAGE_ARG).nth(1);
+    ui::run(state, autostarted, page).map_err(|e| format!("Could not start the window system: {e}"))
 }
 
 /// Append-only log that works even when normal logging never starts.
