@@ -16,6 +16,7 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v7
 

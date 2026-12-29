@@ -44,7 +44,7 @@ use std::time::Duration;
 use theme::{text_font, u, Theme};
 use types::*;
 use views::Pages;
-use widgets::{banner, button, column, icon, line, small, Scrollbar, MEDIUM, STRONG};
+use widgets::{banner, button, column, icon, line, small, Scrollbar, STRONG};
 
 const RANGES: [i64; 4] = [7, 30, 90, 3650];
 const ANALYTICS_DAYS: [i64; 5] = [7, 14, 30, 90, 365];
