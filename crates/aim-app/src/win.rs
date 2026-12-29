@@ -17,6 +17,9 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
     RRF_RT_REG_SZ,
@@ -249,6 +252,30 @@ pub fn set_shortcut(keys: OverlayShortcut, pressed: fn()) -> bool {
     let id = told.recv().ok().flatten();
     *current = id.map(|id| (id, thread));
     id.is_some()
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+pub fn copy_text(text: &str) -> Result<()> {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        OpenClipboard(None)?;
+        let copied = EmptyClipboard().and_then(|()| {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
+            let target = GlobalLock(memory).cast::<u16>();
+            if target.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            target.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+            let _ = GlobalUnlock(memory);
+            // The clipboard owns the memory from here.
+            SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(memory.0)))
+        });
+        let _ = CloseClipboard();
+        copied.map(|_| ())
+    }
 }
 
 // ---------------------------------------------------------------------------
