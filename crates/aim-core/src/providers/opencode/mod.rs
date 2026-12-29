@@ -126,7 +126,7 @@ pub fn normalize_provider_id(raw: &str) -> String {
 }
 
 /// The parts of a message payload that are used.
-const MESSAGE_FIELDS: Keep = Keep::Fields(&[
+pub const MESSAGE_FIELDS: Keep = Keep::Fields(&[
     ("role", Keep::All),
     ("type", Keep::All),
     ("model", Keep::All),

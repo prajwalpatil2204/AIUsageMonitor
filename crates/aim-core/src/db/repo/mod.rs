@@ -597,23 +597,27 @@ pub fn mark_notification_delivered(db: &Database, dedupe_key: &str) -> Result<()
     Ok(())
 }
 
-/// Seeds the default alert rules once.
+/// Adds the default alert rules that are not there yet. A rule the user removed
+/// stays removed: only limit warnings can be, and those are added just once.
 pub fn ensure_default_alerts(db: &Database, thresholds: &[f64]) -> Result<()> {
     let count: i64 = db
         .connection()
         .query_row("SELECT COUNT(*) FROM alert_configurations", [], |r| r.get(0))?;
-    if count > 0 {
-        return Ok(());
-    }
     let now = now_utc();
     let mut map: BTreeMap<String, (AlertKind, Option<f64>)> = BTreeMap::new();
-    for t in thresholds {
-        map.insert(format!("threshold-{t}"), (AlertKind::Threshold, Some(*t)));
+    // Newer than the others, so existing installs get them too.
+    for kind in [AlertKind::RunsOut, AlertKind::UnusualUse, AlertKind::WeeklySummary] {
+        map.insert(kind.as_str().into(), (kind, None));
     }
-    map.insert("quota-reset".into(), (AlertKind::QuotaReset, None));
-    map.insert("provider-disconnected".into(), (AlertKind::ProviderDisconnected, None));
-    map.insert("collection-failure".into(), (AlertKind::CollectionFailure, None));
-    map.insert("stale-data".into(), (AlertKind::StaleData, None));
+    if count == 0 {
+        for t in thresholds {
+            map.insert(format!("threshold-{t}"), (AlertKind::Threshold, Some(*t)));
+        }
+        map.insert("quota-reset".into(), (AlertKind::QuotaReset, None));
+        map.insert("provider-disconnected".into(), (AlertKind::ProviderDisconnected, None));
+        map.insert("collection-failure".into(), (AlertKind::CollectionFailure, None));
+        map.insert("stale-data".into(), (AlertKind::StaleData, None));
+    }
     for (id, (kind, threshold)) in map {
         let enabled = !matches!(kind, AlertKind::StaleData);
         db.connection().execute(

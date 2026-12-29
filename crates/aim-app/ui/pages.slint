@@ -393,7 +393,7 @@ export component ModelsPage inherits VerticalLayout {
                 chosen(index) => { App.models-sort(index); }
             }
         }
-        if App.loaded && root.view.table.rows.length == 0: Empty { title: "No models found"; text: "Models appear here as soon as they are used in Claude Code, Codex or OpenCode."; }
+        if App.loaded && root.view.table.rows.length == 0: Empty { title: "No models found"; text: "Models appear here as soon as one of your AI tools has used them."; }
         if root.view.table.rows.length > 0: TableView { table: root.view.table; }
     }
     if root.view.bars.length > 0: Card {
@@ -453,6 +453,10 @@ export component AnalyticsPage inherits VerticalLayout {
             Bars { bars: root.view.models; }
         }
     }
+    if root.view.projects.rows.length > 0: Card {
+        Heading { title: "Projects"; subtitle: "The folder each tool worked in. Folders with the same name count as one project."; }
+        TableView { table: root.view.projects; }
+    }
     if root.view.table.rows.length > 0: Card {
         Heading { title: "All models"; subtitle: "Costs are estimates unless the provider reported its own."; }
         TableView { table: root.view.table; }
@@ -497,7 +501,7 @@ export component SessionsPage inherits VerticalLayout {
     }
     Card {
         Heading { title: "Session history"; }
-        if App.loaded && root.view.table.rows.length == 0: Empty { title: "No sessions recorded yet"; text: "Sessions appear once Claude Code, Codex or OpenCode has been used."; }
+        if App.loaded && root.view.table.rows.length == 0: Empty { title: "No sessions recorded yet"; text: "Sessions appear here once you have used one of your AI tools."; }
         if root.view.table.rows.length > 0: TableView { table: root.view.table; }
     }
 }

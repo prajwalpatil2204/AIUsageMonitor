@@ -68,6 +68,30 @@ fn start_of_today() -> String {
     iso(start)
 }
 
+/// Minutes over which the current pace is measured.
+const PACE_MINUTES: i64 = 5;
+
+/// Tokens an integration uses per minute at the moment.
+pub fn tokens_per_minute(db: &Database, integration_id: &str) -> Result<i64> {
+    let from = iso(chrono::Utc::now() - chrono::Duration::minutes(PACE_MINUTES));
+    let (provider_id, tool_id) = crate::providers::usage_scope(integration_id);
+    let filter = UsageFilter { from: Some(from), provider_id, tool_id, ..Default::default() };
+    Ok(queries::usage_totals(db, &filter)?.total_tokens / PACE_MINUTES)
+}
+
+/// Tokens in a few characters, like "42.4M".
+pub fn short_tokens(n: i64) -> String {
+    let v = n as f64;
+    match n.unsigned_abs() {
+        0..=999 => n.to_string(),
+        1_000..=9_999 => format!("{:.1}K", v / 1e3),
+        10_000..=999_999 => format!("{:.0}K", v / 1e3),
+        1_000_000..=9_999_999 => format!("{:.2}M", v / 1e6),
+        10_000_000..=999_999_999 => format!("{:.1}M", v / 1e6),
+        _ => format!("{:.2}B", v / 1e9),
+    }
+}
+
 /// Tokens an integration used today.
 pub fn tokens_today(db: &Database, integration_id: &str) -> Result<i64> {
     let (provider_id, tool_id) = crate::providers::usage_scope(integration_id);
