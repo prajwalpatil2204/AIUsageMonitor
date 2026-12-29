@@ -1,0 +1,12 @@
+[package]
+name = "tokenpulse-gpui-spike"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the main TokenPulse build does not compile GPUI.
+[workspace]
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
