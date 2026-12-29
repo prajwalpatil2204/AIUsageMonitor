@@ -22,6 +22,7 @@ pub mod codex;
 pub mod common;
 pub mod copilot;
 pub mod cursor;
+pub mod local;
 pub mod openai_api;
 pub mod opencode;
 pub mod openrouter;
@@ -91,7 +92,7 @@ pub trait ProviderAdapter: Send + Sync {
 
 /// Builds the list of all built-in integrations.
 pub fn registry() -> Vec<Box<dyn ProviderAdapter>> {
-    vec![
+    let mut all: Vec<Box<dyn ProviderAdapter>> = vec![
         Box::new(claude::ClaudeAdapter::default()),
         Box::new(codex::CodexAdapter::default()),
         Box::new(opencode::OpenCodeAdapter::default()),
@@ -101,7 +102,9 @@ pub fn registry() -> Vec<Box<dyn ProviderAdapter>> {
         Box::new(windsurf::WindsurfAdapter::default()),
         Box::new(copilot::CopilotAdapter::default()),
         Box::new(openai_api::CustomEndpointAdapter::default()),
-    ]
+    ];
+    all.extend(local::TOOLS.iter().map(|tool| Box::new(local::LocalAdapter(tool)) as Box<dyn ProviderAdapter>));
+    all
 }
 
 pub fn find_adapter(id: &str) -> Option<Box<dyn ProviderAdapter>> {

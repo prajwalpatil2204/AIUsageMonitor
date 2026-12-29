@@ -1,14 +1,15 @@
 //! Everything that talks to Windows directly: window styles, notifications,
 //! autostart, single instance, theme and file dialogs.
 
-use aim_core::settings::{MonitorPreference, OverlayAnchor, OverlaySettings};
+use aim_core::settings::{MonitorPreference, OverlayAnchor, OverlaySettings, OverlayShortcut};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use windows::core::{w, Result, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Win32::Foundation::{
-    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND, POINT, RECT,
+    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -21,17 +22,22 @@ use windows::Win32::System::Registry::{
     RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+    CreateEventW, CreateMutexW, GetCurrentThreadId, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    INFINITE,
 };
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_U,
+};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, MessageBoxW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, MessageBoxW, PeekMessageW, PostThreadMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST,
+    HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WM_HOTKEY,
+    WM_QUIT, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
@@ -198,6 +204,51 @@ pub fn claim_single_instance(on_show: fn()) -> bool {
         });
     }
     true
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcut
+// ---------------------------------------------------------------------------
+
+/// The thread that waits for the keys, by its Windows id.
+static SHORTCUT: Mutex<Option<(u32, JoinHandle<()>)>> = Mutex::new(None);
+
+/// Calls `pressed` when the user presses the keys in any app, instead of the
+/// keys before. Returns false when another app has them.
+pub fn set_shortcut(keys: OverlayShortcut, pressed: fn()) -> bool {
+    let Ok(mut current) = SHORTCUT.lock() else { return false };
+    if let Some((id, thread)) = current.take() {
+        if unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
+            let _ = thread.join();
+        }
+    }
+    let modifiers = match keys {
+        OverlayShortcut::Off => return true,
+        OverlayShortcut::CtrlAltU => MOD_CONTROL | MOD_ALT,
+        OverlayShortcut::CtrlShiftU => MOD_CONTROL | MOD_SHIFT,
+        OverlayShortcut::AltShiftU => MOD_ALT | MOD_SHIFT,
+    };
+    let (tell, told) = std::sync::mpsc::channel();
+    // Windows sends the key press to the thread that asked for the keys.
+    let thread = std::thread::spawn(move || unsafe {
+        let mut message = MSG::default();
+        // Creates the message queue, so that WM_QUIT cannot come too early.
+        let _ = PeekMessageW(&mut message, None, WM_HOTKEY, WM_HOTKEY, PM_NOREMOVE);
+        let registered = RegisterHotKey(None, 1, modifiers | MOD_NOREPEAT, VK_U.0 as u32).is_ok();
+        let _ = tell.send(registered.then(|| GetCurrentThreadId()));
+        // 0 is WM_QUIT, and -1 an error.
+        while registered && GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.message == WM_HOTKEY {
+                pressed();
+            }
+        }
+        if registered {
+            let _ = UnregisterHotKey(None, 1);
+        }
+    });
+    let id = told.recv().ok().flatten();
+    *current = id.map(|id| (id, thread));
+    id.is_some()
 }
 
 // ---------------------------------------------------------------------------

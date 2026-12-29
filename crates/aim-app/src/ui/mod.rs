@@ -73,6 +73,11 @@ pub fn request_show() {
     let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.open_main(None)));
 }
 
+/// Shows or hides the overlay. Can be called from any thread.
+fn request_toggle_overlay() {
+    let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.toggle_overlay()));
+}
+
 /// Moves the rings to the free room on the taskbar. Can be called from any thread.
 fn request_place_rings() {
     let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.place_rings()));
@@ -130,6 +135,7 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
         hint_delay: Timer::default(),
         hovered: RefCell::default(),
         tokens_today: RefCell::default(),
+        pace: RefCell::default(),
         view: RefCell::default(),
         data: RefCell::default(),
         overview: RefCell::default(),
@@ -150,6 +156,9 @@ pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError>
     ui.connect_tray();
     ui.tick.start(TimerMode::Repeated, TICK, || with_ui(|ui| ui.on_tick()));
     ui.reload_overlay();
+    if !win::set_shortcut(settings.overlay.shortcut, request_toggle_overlay) {
+        tracing::warn!("another app uses the keys of the overlay");
+    }
     if !autostarted && !settings.start_minimized {
         ui.open_main(None);
     } else if !autostarted {
@@ -241,6 +250,8 @@ struct Ui {
     hovered: RefCell<Option<(String, f64)>>,
     /// For the rings of providers without a limit.
     tokens_today: RefCell<HashMap<String, i64>>,
+    /// Tokens per minute of the providers in use right now.
+    pace: RefCell<HashMap<String, i64>>,
     view: RefCell<ViewState>,
     /// Data of the current page, kept to sort, search and page without a query.
     data: RefCell<Option<(PageData, MonitorStatus)>>,
@@ -374,15 +385,17 @@ impl Ui {
             |state| {
                 let overview = backend::get_quota_overview(state)?;
                 let today = backend::get_tokens_today(state, &overview)?;
-                Outcome::Ok((overview, today, backend::get_update(state)?))
+                let pace = backend::get_pace(state, &overview)?;
+                Outcome::Ok((overview, today, pace, backend::get_update(state)?))
             },
             |ui, result| match result {
-                Ok((overview, today, update)) => {
+                Ok((overview, today, pace, update)) => {
                     *ui.update.borrow_mut() = update;
                     ui.show_update();
                     ui.tray.set_summary(views::tray_summary(&overview).into());
                     *ui.overview.borrow_mut() = Some(overview);
                     *ui.tokens_today.borrow_mut() = today;
+                    *ui.pace.borrow_mut() = pace;
                     ui.show_overlay(false);
                     ui.show_rings();
                 }
@@ -433,7 +446,8 @@ impl Ui {
         let overlay = self.overlay.borrow();
         let Some(overlay) = overlay.as_ref() else { return };
         let now = Utc::now();
-        let (blocks, message) = views::overlay_blocks(overview, &self.hidden_providers(), settings.compact, now);
+        let (blocks, message) =
+            views::overlay_blocks(overview, &self.hidden_providers(), settings.compact, settings.show_most_room, now);
         overlay.set_compact(settings.compact);
         overlay.set_bars(settings.show_progress_bars);
         overlay.set_resets(settings.show_reset_times);
@@ -669,7 +683,8 @@ impl Ui {
             return;
         };
         hint.set_name(block.provider_name.as_str().into());
-        hint.set_lines(views::model(views::hint(block, self.tokens_today.borrow().get(&id).copied(), Utc::now())));
+        let (today, pace) = (self.tokens_today.borrow().get(&id).copied(), self.pace.borrow().get(&id).copied());
+        hint.set_lines(views::model(views::hint(block, today, pace, Utc::now())));
         if let Err(e) = hint.show() {
             return tracing::error!(error = %e, "info box not shown");
         }
@@ -1117,10 +1132,16 @@ impl Ui {
         self.app(|app| app.set_overlay_visible(enabled));
         match id {
             // Content changed: the overlay keeps its place and fits itself.
-            "compact" | "resets" | "bars" => self.show_overlay(false),
+            "compact" | "resets" | "bars" | "most-room" => self.show_overlay(false),
             "overlay" | "topmost" | "anchor" | "monitor" | "opacity" | "scale" => self.show_overlay(true),
             "rings" | "ring-names" | "ring-position" => self.show_rings(),
             "updates" => self.show_update(),
+            "shortcut" => {
+                let keys = self.settings.borrow().overlay.shortcut;
+                if !win::set_shortcut(keys, request_toggle_overlay) {
+                    self.show_notice("Another app already uses these keys. Choose different ones.", Tone::Danger);
+                }
+            }
             _ if id.starts_with("show:") || id.starts_with("provider:") => {
                 self.show_overlay(false);
                 self.show_rings();

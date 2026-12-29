@@ -73,6 +73,7 @@ pub struct AnalyticsResponse {
     pub series: Vec<queries::TimeSeriesPoint>,
     pub by_model: Vec<queries::ModelUsageRow>,
     pub by_provider: Vec<queries::ProviderUsageRow>,
+    pub by_project: Vec<queries::ProjectUsageRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,7 +118,7 @@ fn docs_url_for(provider_id: &str) -> Option<&'static str> {
         ProviderId::WINDSURF => Some("https://docs.windsurf.com/"),
         ProviderId::COPILOT => Some("https://docs.github.com/en/rest/billing/usage"),
         ProviderId::CUSTOM => Some("https://platform.openai.com/docs/api-reference/chat"),
-        _ => None,
+        other => providers::local::TOOLS.iter().find(|tool| tool.id == other).map(|tool| tool.docs_url),
     }
 }
 
@@ -275,6 +276,7 @@ pub fn get_analytics(
     let series = map_err(queries::usage_series(&db, &current, bucket))?;
     let by_model = map_err(queries::usage_by_model(&db, &current))?;
     let by_provider = map_err(queries::usage_by_provider(&db, &current))?;
+    let by_project = map_err(queries::usage_by_project(&db, &current))?;
 
     Ok(AnalyticsResponse {
         totals,
@@ -282,6 +284,7 @@ pub fn get_analytics(
         series,
         by_model,
         by_provider,
+        by_project,
     })
 }
 
@@ -314,6 +317,19 @@ pub fn get_tokens_today(state: &AppState, overview: &QuotaOverview) -> CmdResult
         .filter(|p| p.tightest_remaining_percent.is_none())
         .map(|p| Ok((p.provider_id.clone(), map_err(usage::tokens_today(&db, &p.provider_id))?)))
         .collect()
+}
+
+/// Tokens per minute of each provider that is in use at the moment.
+pub fn get_pace(state: &AppState, overview: &QuotaOverview) -> CmdResult<HashMap<String, i64>> {
+    let db = lock(state)?;
+    let mut pace = HashMap::new();
+    for p in &overview.providers {
+        let tokens = map_err(usage::tokens_per_minute(&db, &p.provider_id))?;
+        if tokens > 0 {
+            pace.insert(p.provider_id.clone(), tokens);
+        }
+    }
+    Ok(pace)
 }
 
 pub fn get_session_detail(state: &AppState, session_id: String) -> CmdResult<SessionDetail> {

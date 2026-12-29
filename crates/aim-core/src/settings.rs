@@ -27,6 +27,10 @@ pub struct OverlaySettings {
     pub opacity: f64,
     pub show_reset_times: bool,
     pub show_progress_bars: bool,
+    /// Name the provider with the most left.
+    pub show_most_room: bool,
+    /// Keys that show and hide the overlay in any app.
+    pub shortcut: OverlayShortcut,
     /// Provider ids hidden from the overlay and the taskbar (empty = show all).
     pub hidden_providers: Vec<String>,
     /// Overlay scale factor for high-DPI desktops (1.0 = 100%).
@@ -48,6 +52,16 @@ pub enum MonitorPreference {
     FollowCursor,
 }
 
+/// Off at first, because these keys stop working in every other app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayShortcut {
+    Off,
+    CtrlAltU,
+    CtrlShiftU,
+    AltShiftU,
+}
+
 impl Default for OverlaySettings {
     fn default() -> Self {
         OverlaySettings {
@@ -59,6 +73,8 @@ impl Default for OverlaySettings {
             opacity: 0.97,
             show_reset_times: true,
             show_progress_bars: true,
+            show_most_room: true,
+            shortcut: OverlayShortcut::Off,
             hidden_providers: Vec::new(),
             scale: 1.0,
         }
@@ -94,6 +110,11 @@ impl Default for TaskbarSettings {
 pub struct NotificationSettings {
     pub enabled: bool,
     pub thresholds: Vec<f64>,
+    /// Warn when a limit probably runs out before it resets.
+    pub notify_on_run_out: bool,
+    /// Tell when a day has far more tokens than usual.
+    pub notify_on_unusual_use: bool,
+    pub notify_weekly_summary: bool,
     pub notify_on_reset: bool,
     pub notify_on_disconnect: bool,
     pub notify_on_collection_failure: bool,
@@ -108,6 +129,9 @@ impl Default for NotificationSettings {
         NotificationSettings {
             enabled: true,
             thresholds: vec![50.0, 75.0, 90.0, 95.0],
+            notify_on_run_out: true,
+            notify_on_unusual_use: true,
+            notify_weekly_summary: true,
             notify_on_reset: true,
             notify_on_disconnect: true,
             notify_on_collection_failure: true,

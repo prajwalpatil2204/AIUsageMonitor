@@ -302,6 +302,78 @@ pub fn usage_by_provider(db: &Database, filter: &UsageFilter) -> Result<Vec<Prov
     Ok(out)
 }
 
+/// Usage in one project folder.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectUsageRow {
+    /// Name of the folder, or nothing when the tool did not save one.
+    pub project: Option<String>,
+    pub totals: UsageTotals,
+    /// The model with the most tokens.
+    pub top_model: String,
+    pub model_count: usize,
+}
+
+/// Usage of each project, the largest first.
+pub fn usage_by_project(db: &Database, filter: &UsageFilter) -> Result<Vec<ProjectUsageRow>> {
+    let (clause, args) = filter.where_clause();
+    let sql = format!(
+        "SELECT NULLIF(TRIM(project), ''), provider_id, model_id, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+                SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(reasoning_tokens),
+                IFNULL(SUM(reported_cost_usd), 0), IFNULL(SUM(estimated_cost_usd), 0), MIN(ts), MAX(ts),
+                SUM(CASE WHEN estimated_cost_usd IS NULL AND COALESCE(reported_cost_usd, 0) <= 0 THEN 1 ELSE 0 END),
+                SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS total
+         FROM usage_records {clause}
+         GROUP BY 1, 2, 3
+         ORDER BY total DESC"
+    );
+    let mut stmt = db.connection().prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+        let (provider_id, model_id): (String, String) = (r.get(1)?, r.get(2)?);
+        let totals = UsageTotals {
+            requests: r.get(3)?,
+            input_tokens: r.get(4)?,
+            output_tokens: r.get(5)?,
+            cache_read_tokens: r.get(6)?,
+            cache_write_tokens: r.get(7)?,
+            reasoning_tokens: r.get(8)?,
+            reported_cost_usd: r.get(9)?,
+            estimated_cost_usd: r.get(10)?,
+            first_ts: r.get(11)?,
+            last_ts: r.get(12)?,
+            unpriced_requests: r.get(13)?,
+            total_tokens: r.get(14)?,
+        };
+        let top_model = crate::models::friendly_display_name(&provider_id, &model_id);
+        Ok(ProjectUsageRow { project: r.get(0)?, totals, top_model, model_count: 1 })
+    })?;
+
+    // One row for each model so far, and the model with the most tokens first.
+    let mut projects: Vec<ProjectUsageRow> = Vec::new();
+    for row in rows {
+        let row = row?;
+        let Some(known) = projects.iter_mut().find(|p| p.project == row.project) else {
+            projects.push(row);
+            continue;
+        };
+        let (sum, more) = (&mut known.totals, row.totals);
+        sum.requests += more.requests;
+        sum.input_tokens += more.input_tokens;
+        sum.output_tokens += more.output_tokens;
+        sum.cache_read_tokens += more.cache_read_tokens;
+        sum.cache_write_tokens += more.cache_write_tokens;
+        sum.reasoning_tokens += more.reasoning_tokens;
+        sum.reported_cost_usd += more.reported_cost_usd;
+        sum.estimated_cost_usd += more.estimated_cost_usd;
+        sum.unpriced_requests += more.unpriced_requests;
+        sum.total_tokens += more.total_tokens;
+        sum.first_ts = sum.first_ts.take().min(more.first_ts);
+        sum.last_ts = sum.last_ts.take().max(more.last_ts);
+        known.model_count += 1;
+    }
+    projects.sort_by_key(|p| std::cmp::Reverse(p.totals.total_tokens));
+    Ok(projects)
+}
+
 /// Upper bound on the number of points generated when filling empty buckets.
 const MAX_SERIES_POINTS: usize = 1000;
 
@@ -1031,6 +1103,22 @@ mod tests {
         assert_eq!(deepseek.tools, vec!["opencode".to_string()]);
         // biggest token consumer first
         assert_eq!(rows[0].model_id, "deepseek/deepseek-v3");
+    }
+
+    #[test]
+    fn projects_are_added_up_over_their_models() {
+        let db = Database::open_in_memory().unwrap();
+        seed(&db);
+        db.connection().execute("UPDATE usage_records SET project = ' ' WHERE dedupe_key = 'k4'", []).unwrap();
+        let rows = usage_by_project(&db, &UsageFilter::default()).unwrap();
+        assert_eq!(rows.len(), 2);
+        let demo = &rows[0];
+        assert_eq!((demo.project.as_deref(), demo.model_count), (Some("demo"), 3));
+        assert_eq!((demo.totals.requests, demo.totals.total_tokens), (3, 5250));
+        assert_eq!(demo.top_model, crate::models::friendly_display_name("openrouter", "deepseek/deepseek-v3"));
+        assert_eq!((rows[1].project.as_deref(), rows[1].totals.requests), (None, 1));
+        let only_oc = usage_by_project(&db, &UsageFilter { tool_id: Some("opencode".into()), ..Default::default() }).unwrap();
+        assert_eq!(only_oc.iter().map(|p| p.totals.requests).sum::<i64>(), 2);
     }
 
     #[test]

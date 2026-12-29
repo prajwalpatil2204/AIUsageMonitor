@@ -3,6 +3,21 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
+## [1.4.0] — Unreleased
+
+### Added
+
+- Nine more tools: Gemini CLI, Antigravity, GitHub Copilot CLI, Qwen Code, Kimi
+  Code, Cline, Roo Code, Kilo Code and Pi. They save tokens but no limits, so they
+  appear in the dashboard, the analytics and the sessions, and not in the rings.
+- A notification when a limit is likely to run out before it resets, once per limit
+  and period.
+- Usage by project on the Analytics page.
+- "Most room now" shows which provider has the most left.
+- A notification when today's usage is much higher than usual, and a weekly summary.
+- Tokens per minute in the info box of a ring.
+- An optional keyboard shortcut that shows and hides the overlay.
+
 ## [1.3.2] — Unreleased
 
 ### Fixed
