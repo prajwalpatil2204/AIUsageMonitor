@@ -1,100 +1,126 @@
 # TokenPulse
 
-[![GitHub release](https://img.shields.io/github/v/release/prajwalpatil2204/TokenPulse)](https://github.com/prajwalpatil2204/TokenPulse/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/prajwalpatil2204/TokenPulse)](https://github.com/prajwalpatil2204/TokenPulse/releases/latest)
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/tokenpulse/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A Windows desktop app that shows how much you are using local AI coding tools —
-Claude Code, Codex CLI, OpenCode, Gemini CLI, Antigravity, Cline, Cursor, GitHub
-Copilot and more — and how close you are to your subscription quota, with rings on the
-taskbar, an always-on-top overlay, tray icon and threshold alerts.
+TokenPulse is a Windows app that shows how much of your AI coding tool limits you
+have used. It reads the usage data your tools already save on your PC and shows
+it on the taskbar, in an overlay, and in a dashboard.
 
-**Everything runs locally.** Usage data is read from files and SQLite databases
-the tools already write on your machine; secrets are encrypted with Windows DPAPI;
-nothing is uploaded anywhere. Once a day the app asks GitHub for its newest version
-number; you can turn that off in Settings.
+Supported tools include Claude Code, Codex CLI, OpenCode, Cursor, GitHub Copilot,
+Gemini CLI, Antigravity, Cline and more. See [Supported tools](#supported-tools).
 
-## Download
+## Features
 
-Get the installer from the
-[latest release](https://github.com/prajwalpatil2204/TokenPulse/releases/latest)
-and run it. It works on 64-bit Windows 10 and 11, installs for the current user and
-needs no administrator rights.
+- **Quota monitoring:** limit windows reported by the provider, with reset
+  countdowns and the tightest window highlighted.
+- **Run-out estimate:** whether a limit is likely to run out before it resets,
+  based on your recent pace. It is labelled as an estimate.
+- **Usage history:** per-request token counts and costs, rolled up by day and
+  filterable by provider, tool, model and date.
+- **Analytics:** daily and hourly series, breakdowns by provider, model and
+  project, and estimated API-equivalent costs.
+- **Taskbar rings:** one ring per provider, filled by its fullest limit.
+- **Overlay:** a small window above the taskbar that never takes keyboard focus.
+- **Alerts:** threshold, reset, disconnect and stale-data notifications as Windows
+  toasts, with a cooldown per rule.
+- **MCP server:** lets AI tools on your PC ask how much of each limit is left.
+  It is off until you connect a tool.
+- **Tray:** open the dashboard, toggle the overlay and rings, refresh, start with
+  Windows, or quit.
 
-The installer is not signed, so Windows may say "Windows protected your PC". Choose
-**More info**, then **Run anyway**. The release page lists the SHA-256 of the file.
+The app is native (Slint, no browser engine). Measured memory use is about 10 MB
+in the tray and about 15 MB with the dashboard open.
 
-## Upgrading from AI Usage Monitor
+## Installation
+
+1. Download `TokenPulse_<version>_x64-setup.exe` from the
+   [latest release](https://github.com/prajwalpatil2204/TokenPulse/releases/latest).
+2. Run the installer. It installs for the current user and needs no administrator
+   rights.
+
+Requirements: 64-bit Windows 10 or Windows 11.
+
+The installer is not code-signed, so Windows SmartScreen may warn that it is from
+an unknown publisher. Choose **More info**, then **Run anyway**. Each release lists
+the SHA-256 checksum of its installer; compare it with the file you downloaded.
+
+You can also install TokenPulse with [Rustyard](https://rustyard.store/apps/tokenpulse/),
+which checks the file before installing it.
+
+### Upgrading from AI Usage Monitor
 
 TokenPulse was called AI Usage Monitor until version 1.3.0. The installer removes
-the old install, and the app moves its data folder, database and saved API keys
-to the new names on first start. A Claude Code
-status line that you set up before keeps working.
+the old installation. On first start the app moves its data folder, database and
+saved API keys to the new names. A Claude Code status line set up before the rename
+keeps working.
 
-## What it does
+## Connecting AI tools (MCP)
 
-- **Quota monitoring** — provider-reported quota windows (e.g. Claude 5-hour and
-  weekly limits, Codex primary/secondary rate limits) with reset countdowns and
-  "tightest window" highlighting.
-- **"When will I run out?"** — an estimate, from your recent pace, of whether a
-  limit runs out before it resets. It is marked as an estimate and only made from
-  percentages the provider reported.
-- **Usage history** — per-request token counts and costs rolled up daily, filterable
-  by provider, tool, model and date range.
-- **Model directory** — every model you have used, with readable display names,
-  families and per-model totals.
-- **OpenCode overview** — what is left of each limit, usage per provider and
-  model, and sessions, read from OpenCode's own database.
-- **Analytics** — daily/hourly series, provider and model breakdowns, estimated
-  API-equivalent costs (clearly marked as estimates).
-- **Alerts** — configurable threshold/reset/disconnect/stale notifications with
-  per-rule cooldown, delivered as Windows toast notifications.
-- **Overlay** — a small window above the taskbar that never takes the keyboard
-  focus and shows what is left of each limit, for the providers you pick.
-- **Taskbar rings** — one ring for each provider on the taskbar itself, filled by
-  how much of its fullest limit is used. A provider that does not report a limit
-  gets an empty ring and the tokens used today, never a guessed percentage.
-- **For your AI tools** — an MCP server that Claude Code, Cursor and others can ask
-  how much of each limit is left. It is off until you connect a tool: Settings,
-  Data sources has the text to paste.
-- **Tray** — open the dashboard, toggle the overlay and the rings, refresh now, start-with-Windows,
-  and quit. New installs start with Windows and open in the tray; Settings turns
-  that off.
+TokenPulse can run as an [MCP](https://modelcontextprotocol.io) server, so that an
+AI tool can read your remaining limits and usage.
 
-It is a native app without a browser engine: about 10 MB of memory in the tray,
-and about 15 MB with the dashboard open.
+1. Open **Settings → Data sources**.
+2. Copy the command for Claude Code, or the configuration entry for other tools.
+3. Paste it into your AI tool's MCP settings.
 
-## Honesty rules (the core design constraint)
+The server only reads TokenPulse's local database. It changes nothing and has no
+network access.
 
-The app **never invents numbers**. Every percentage, cost and token count on
-screen is traceable to a source:
+## Honesty rules
 
-| Source label | Meaning |
+TokenPulse does not invent numbers. Every percentage, cost and token count is
+traceable to a source, and the app labels each one:
+
+| Label | Meaning |
 | --- | --- |
-| **Provider-reported** | The provider itself wrote the number (e.g. Codex rate limits in its session log). |
-| **Estimated** | Counted locally from message/token data (tokens are real, cost is an estimate). |
+| **Provider-reported** | The provider wrote the number itself, for example Codex rate limits in its session log. |
+| **Estimated** | Counted locally from message or token data. Tokens are real; cost is an estimate. |
 | **API-equivalent estimate** | Token counts priced against a local price table. |
-| **Not available** | The provider does not report quota to local tools — shown explicitly, never guessed. |
+| **Not available** | The provider does not report quota to local tools. Shown explicitly, never guessed. |
 
-Stale readings are flagged; windows that have reset are shown as "Reset · awaiting
-new reading" rather than reusing an expired percentage; secrets never appear in
-logs, exports or the database (only a `secret_ref` lookup key is stored).
+Stale readings are flagged. A window that has reset shows "Reset · awaiting new
+reading" instead of reusing an expired percentage. Secrets never appear in logs,
+exports or the database; only a lookup key is stored.
 
-## Providers
+## Privacy
+
+Usage data is read from files and SQLite databases that your tools already write
+on your machine. Saved API keys are encrypted with Windows DPAPI. Nothing is
+uploaded.
+
+The only network traffic is:
+
+- Calls to the providers you configure, to read their usage (for example, the
+  OpenAI or OpenRouter APIs), using your own keys.
+- A daily check of GitHub for the newest version number. You can turn it off in
+  Settings.
+
+See [docs/PRIVACY.md](docs/PRIVACY.md) for details.
+
+## Supported tools
+
+### Quota providers
+
+These report limits, shown in the rings and the overlay.
 
 | Provider | Data source | Quota |
 | --- | --- | --- |
-| Claude Code | `~/.claude/projects/**/*.jsonl` transcripts + statusline bridge | From Claude replies in OpenCode, or via bridge file (Providers → Claude Code → Details) |
-| Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` (`token_count` events) | Provider-reported (primary/secondary windows) |
-| OpenCode | `opencode.db` (schema v2/v1) with legacy `storage/` fallback | Limits of the providers used; for free models only once the limit is reached |
-| OpenRouter | REST (`/api/v1/keys`, `/api/v1/credits`) with your key | Provider-reported (limits/credits) |
-| OpenAI API | Usage + Costs API (admin key) | Rate limits where reported |
-| Cursor | Local usage events/spend records | Plan spend, requires configuration |
+| Claude Code | `~/.claude/projects/**/*.jsonl` transcripts and the statusline bridge | From Claude replies in OpenCode, or the bridge file |
+| Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` (`token_count` events) | Provider-reported primary and secondary windows |
+| OpenCode | `opencode.db` (schema v1 and v2), with a fallback to the legacy `storage/` folder | Limits of the providers used; for free models, only once a limit is reached |
+| OpenRouter | REST API (`/api/v1/keys`, `/api/v1/credits`) with your key | Provider-reported limits and credits |
+| OpenAI API | Usage and Costs API with an admin key | Rate limits where reported |
+| Cursor | Local usage events and spend records | Plan spend; needs configuration |
 | Windsurf | Optional `usageUrl` endpoint | Only when configured |
-| GitHub Copilot | `api.github.com` premium-request endpoints | Included premium requests/credits |
-| Custom OpenAI-compatible | Any `/v1/usage`-style endpoint (`baseUrl`) | As reported |
+| GitHub Copilot | `api.github.com` premium-request endpoints | Included premium requests and credits |
+| Custom OpenAI-compatible | Any usage endpoint you set as `baseUrl` | As reported |
 
-These tools save how many tokens each request used, but no limits. They appear in
-the dashboard, the analytics and the sessions, and not in the rings:
+### Token-only tools
+
+These save token counts for each request but no limits. They appear in the
+dashboard, analytics and sessions, but not in the rings.
 
 | Tool | Data source |
 | --- | --- |
@@ -102,43 +128,56 @@ the dashboard, the analytics and the sessions, and not in the rings:
 | Antigravity | Conversation databases under `~/.gemini` |
 | GitHub Copilot CLI | `~/.copilot/session-state` |
 | Qwen Code | `~/.qwen/projects/*/chats` |
-| Kimi Code, Kimi CLI | `~/.kimi-code/sessions`, `~/.kimi/sessions` |
+| Kimi Code and Kimi CLI | `~/.kimi-code/sessions`, `~/.kimi/sessions` |
 | Cline | Tasks in VS Code, Cursor, Windsurf and VSCodium, and `~/.cline/data` |
 | Roo Code | Tasks in VS Code, Cursor, Windsurf and VSCodium |
 | Kilo Code | `~/.local/share/kilo/kilo.db` |
 | Pi | `~/.pi/agent/sessions` |
 
-Disconnected providers keep their collected history (configurable), and the app
-tells you when a provider's data has gone stale.
+Disconnected providers keep their history (configurable), and the app shows when
+a provider's data has gone stale.
 
-## Building
+## Building from source
 
-Requirements: Windows and Rust 1.95 or newer.
+Requirements: Windows 10 or 11, and Rust 1.95 or newer with the MSVC toolchain.
 
 ```powershell
 cargo test --workspace
-cargo build --release -p tokenpulse
+cargo build --release -p tokenpulse   # target\release\tokenpulse.exe
 ```
 
-See [BUILDING.md](docs/BUILDING.md) for the installer, the CLI and testing with
-separate data.
+To run a build without touching your own data, point it at another folder. Only
+one copy of the app can run at a time, so close the installed one first:
 
-## Repository layout
-
-```
-crates/aim-core/   # providers, engine, storage, limits, prices; no interface
-crates/aim-app/    # Windows app: interface (ui/*.slint), overlay, tray, installer
-crates/aim-cli/    # small command line tool over the core
-docs/              # providers, building, privacy
+```powershell
+$env:AIM_DATA_DIR = "C:\Temp\aim-test"
+cargo run -p tokenpulse
 ```
 
-## Author
+The installer and the release process are described in
+[docs/BUILDING.md](docs/BUILDING.md).
 
-Created by Prajwal Patil.
+## Project layout
+
+```
+crates/aim-core/   providers, engine, storage, limits, prices (no interface)
+crates/aim-app/    Windows app: interface (ui/*.slint), overlay, tray, installer
+crates/aim-cli/    command-line tool over the core
+docs/              providers, building, privacy
+```
+
+## Documentation
+
+- [Providers](docs/PROVIDERS.md)
+- [Building](docs/BUILDING.md)
+- [Privacy](docs/PRIVACY.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE). © 2026 Prajwal Patil.
+TokenPulse is released under the [MIT License](LICENSE).
 
-The interface is made with [Slint](https://slint.dev), used under its
-royalty-free license.
+Copyright © 2026 Prajwal Patil.
+
+The interface is built with [Slint](https://slint.dev), used under its royalty-free
+license.
