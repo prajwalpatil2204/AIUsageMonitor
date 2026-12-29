@@ -7,6 +7,7 @@ use aim_core::db::repo::queries::{self, ProviderUsageRow, UsageFilter};
 use aim_core::paths::PathEnv;
 use aim_core::quota::{self, EvaluatedQuota};
 use aim_core::settings::AppSettings;
+use aim_core::types::Availability;
 use aim_core::usage::{self, DashboardSummary};
 use chrono::{Duration, SecondsFormat, Utc};
 
@@ -178,17 +179,19 @@ pub fn load() -> Snapshot {
 }
 
 fn limit_view(q: &EvaluatedQuota) -> LimitView {
-    let used = q
-        .record
-        .used_percent
-        .or(q.record.remaining_percent.map(|r| 100.0 - r));
+    // After a reset the last reading says nothing about the new period.
+    let reset = q.record.availability == Availability::Reset;
+    let known = !reset && q.record.availability != Availability::Unavailable;
+    let used = q.record.used_percent.filter(|_| known);
     LimitView {
         provider_id: q.record.provider_id.as_str().to_string(),
         title: format!("{} · {}", q.record.provider_name, q.record.label),
         value: used.map(|u| format!("{:.0}%", u)).unwrap_or_else(|| "—".into()),
         detail: match &q.reset_countdown {
-            Some(c) => format!("Resets {c}"),
-            None => "Reset time unknown".into(),
+            _ if reset => "Reset, no new reading".into(),
+            _ if !known => "Not available".into(),
+            Some(c) => format!("Resets in {c}"),
+            None => "Reset time not reported".into(),
         },
         fraction: used.map(|u| (u / 100.0).clamp(0.0, 1.0) as f32).unwrap_or(0.0),
     }
