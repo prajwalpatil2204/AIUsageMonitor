@@ -5,8 +5,8 @@
 //! `--exit-after <seconds>` closes the app by itself, so CI can measure it.
 
 use gpui::{
-    App, Bounds, Context, FontWeight, MouseButton, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, relative, rgb, size,
+    App, Bounds, Context, FontWeight, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    point, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 
@@ -176,10 +176,17 @@ fn main() {
     }
 
     application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        // Fits a 1024x768 screen, so the title bar with minimize, maximize and close is visible.
+        let bounds = Bounds::new(point(px(40.), px(40.)), size(px(1000.), px(680.)));
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("TokenPulse".into()),
+                    ..Default::default()
+                }),
+                is_minimizable: true,
+                is_resizable: true,
                 ..Default::default()
             },
             |_, cx| cx.new(|_| Spike { page: Page::Dashboard }),
