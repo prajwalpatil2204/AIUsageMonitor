@@ -162,7 +162,7 @@ export component Banner inherits Rectangle {
     in property <string> button;
     callback clicked;
     property <color> ink: Theme.tone(tag.tone == Tone.neutral ? Tone.info : tag.tone);
-    border-radius: 10px;
+    border-radius: 6px;
     border-width: 1px;
     border-color: ink.with-alpha(0.4);
     background: ink.with-alpha(0.1);
@@ -181,7 +181,7 @@ export component Banner inherits Rectangle {
 export component Card inherits Rectangle {
     in property <length> gap: 12px;
     background: Theme.raised;
-    border-radius: 12px;
+    border-radius: 8px;
     border-width: 1px;
     border-color: Theme.border;
     min-width: 0px;
