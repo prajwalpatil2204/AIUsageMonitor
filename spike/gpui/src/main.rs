@@ -889,12 +889,15 @@ fn main() {
         }
     }
 
-    // `--page providers|opencode|models|settings` opens that page first (used by CI screenshots).
+    // `--page <name>` opens that page first (names match the nav) (used by CI screenshots).
     let start_page = match args.iter().position(|a| a == "--page").and_then(|p| args.get(p + 1)).map(String::as_str) {
         Some("providers") => Page::Providers,
         Some("opencode") => Page::OpenCode,
         Some("models") => Page::Models,
         Some("settings") => Page::Settings,
+        Some("analytics") => Page::Analytics,
+        Some("sessions") => Page::Sessions,
+        Some("alerts") => Page::Alerts,
         _ => Page::Dashboard,
     };
 
