@@ -32,7 +32,16 @@ jobs:
         run: |
           $exe = "spike/gpui/target/release/tokenpulse-gpui-spike.exe"
           $p = Start-Process -FilePath $exe -ArgumentList "--exit-after", "60" -PassThru
-          Start-Sleep -Seconds 25
+          Start-Sleep -Seconds 10
+          # Screenshot of the primary screen, to check the layout.
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bmp.Save("spike-screenshot.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $gfx.Dispose(); $bmp.Dispose()
+          Start-Sleep -Seconds 15
           $p.Refresh()
           $running = -not $p.HasExited
           $lines = @(
@@ -55,4 +64,5 @@ jobs:
           path: |
             spike/gpui/target/release/tokenpulse-gpui-spike.exe
             spike-memory.txt
+            spike-screenshot.png
           if-no-files-found: error
