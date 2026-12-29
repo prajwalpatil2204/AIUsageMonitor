@@ -10,3 +10,6 @@ publish = false
 [dependencies]
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+# The same data layer as the Slint app. Path dependency on the main workspace.
+aim-core = { path = "../../crates/aim-core" }
+chrono = "0.4"
