@@ -29,8 +29,15 @@ static STARTUP_LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 fn main() {
     let env = PathEnv::from_process();
-    // Move data from the pre-rename "AIUsageMonitor" folders, if any.
-    env.migrate_legacy_dirs();
+    let upgraded = match env.migrate_legacy_dirs() {
+        Ok(upgraded) => upgraded,
+        Err(e) => {
+            win::error_box(&format!(
+                "Your data from AI Usage Monitor could not be moved to TokenPulse: {e}\n\nClose AI Usage Monitor, or restart Windows, and start TokenPulse again. Nothing was lost."
+            ));
+            std::process::exit(1);
+        }
+    };
     let app_data_dir = env.app_data_dir();
     let _ = std::fs::create_dir_all(&app_data_dir);
     let _ = STARTUP_LOG.set(app_data_dir.join("startup.log"));
@@ -49,7 +56,7 @@ fn main() {
         return;
     }
     startup_log(concat!("starting ", env!("CARGO_PKG_VERSION")));
-    if let Err(message) = run(env, &app_data_dir) {
+    if let Err(message) = run(env, &app_data_dir, upgraded) {
         startup_log(&message);
         win::error_box(&message);
         std::process::exit(1);
@@ -57,7 +64,7 @@ fn main() {
     startup_log("closed");
 }
 
-fn run(env: PathEnv, app_data_dir: &Path) -> Result<(), String> {
+fn run(env: PathEnv, app_data_dir: &Path, upgraded: bool) -> Result<(), String> {
     let log_path = aim_core::logging::init_logging(app_data_dir, "info", false);
     let db_path = app_data_dir.join("tokenpulse.db");
     let db = Database::open(&db_path).map_err(|e| format!("Could not open the database {}: {e}", db_path.display()))?;
@@ -85,6 +92,17 @@ fn run(env: PathEnv, app_data_dir: &Path) -> Result<(), String> {
         let db = state.lock_db().map_err(|e| e.to_string())?;
         if let Err(e) = state.engine(&db).ensure_reference_data() {
             tracing::error!(error = %e, "failed to seed reference data");
+        }
+        // A copy with its own data folder must not change how Windows starts.
+        const AUTOSTART_DONE: &str = "app.autostart.v1";
+        if state.env.var("AIM_DATA_DIR").is_none() && matches!(db.get_setting(AUTOSTART_DONE), Ok(None)) {
+            let wanted = aim_core::AppSettings::load(&db).start_with_windows;
+            match win::set_up_autostart(upgraded, wanted) {
+                Ok(()) => {
+                    let _ = db.set_setting(AUTOSTART_DONE, "done");
+                }
+                Err(e) => tracing::warn!(error = %e, "could not set up start with Windows"),
+            }
         }
     }
 

@@ -78,7 +78,6 @@ pub fn default_secret_store(app_data_dir: &std::path::Path) -> Box<dyn SecretSto
 /// Moves each one to the current name, once, and removes the old entry.
 /// Returns how many keys were moved.
 pub fn migrate_legacy_secret_refs(store: &dyn SecretStore) -> crate::error::Result<usize> {
-    use crate::providers::ProviderAdapter as _;
     let mut ids: Vec<&'static str> = crate::providers::registry().iter().map(|a| a.id()).collect();
     ids.push(crate::types::ProviderId::CUSTOM);
     let mut moved = 0;
@@ -112,26 +111,38 @@ pub mod windows_dpapi {
     pub struct DpapiSecretStore {
         path: PathBuf,
         cache: Mutex<HashMap<String, String>>,
+        /// Entries Windows could not decrypt, as they are in the file. They are
+        /// kept, because it may work again later.
+        unreadable: Mutex<HashMap<String, String>>,
     }
 
     impl DpapiSecretStore {
         pub fn new(path: PathBuf) -> Self {
-            let store = DpapiSecretStore { path, cache: Mutex::new(HashMap::new()) };
+            let store = DpapiSecretStore { path, cache: Mutex::default(), unreadable: Mutex::default() };
             store.load();
             store
         }
 
         fn load(&self) {
             let Ok(raw) = std::fs::read_to_string(&self.path) else { return };
-            let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) else { return };
-            let mut decrypted = HashMap::new();
+            let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) else {
+                // The next saved key writes the file again, so keep this one.
+                let kept = self.path.with_extension("damaged");
+                tracing::warn!(kept = %kept.display(), "the file with the saved keys is damaged");
+                let _ = std::fs::copy(&self.path, kept);
+                return;
+            };
+            let (Ok(mut cache), Ok(mut unreadable)) = (self.cache.lock(), self.unreadable.lock()) else { return };
             for (k, v) in map {
-                if let Some(plain) = unprotect(&v) {
-                    decrypted.insert(k, plain);
+                match unprotect(&v) {
+                    Some(plain) => {
+                        cache.insert(k, plain);
+                    }
+                    None => {
+                        tracing::warn!(key = %k, "Windows could not decrypt a saved key; enter it again");
+                        unreadable.insert(k, v);
+                    }
                 }
-            }
-            if let Ok(mut c) = self.cache.lock() {
-                *c = decrypted;
             }
         }
 
@@ -140,7 +151,7 @@ pub mod windows_dpapi {
                 Ok(c) => c.clone(),
                 Err(_) => return Err(AimError::Secret("secret store lock poisoned".into())),
             };
-            let mut encrypted: HashMap<String, String> = HashMap::new();
+            let mut encrypted = self.unreadable.lock().map(|u| u.clone()).unwrap_or_default();
             for (k, v) in snapshot {
                 encrypted.insert(k, protect(&v)?);
             }
@@ -166,6 +177,9 @@ pub mod windows_dpapi {
         fn delete(&self, key: &str) -> Result<()> {
             if let Ok(mut c) = self.cache.lock() {
                 c.remove(key);
+            }
+            if let Ok(mut u) = self.unreadable.lock() {
+                u.remove(key);
             }
             self.persist()
         }
@@ -308,6 +322,39 @@ mod tests {
         let reopened = DpapiSecretStore::new(path);
         assert_eq!(reopened.get("a").unwrap(), None);
         assert_eq!(reopened.get("b").unwrap().as_deref(), Some("schl\u{fc}ssel"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_that_cannot_be_decrypted_stays_in_the_file() {
+        use windows_dpapi::DpapiSecretStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.dpapi");
+        std::fs::write(&path, r#"{"a":"AAAA","b":"BBBB"}"#).unwrap();
+        let store = DpapiSecretStore::new(path.clone());
+        assert_eq!(store.get("a").unwrap(), None);
+        store.set("c", "new").unwrap();
+        let file = || serde_json::from_str::<HashMap<String, String>>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file()["a"], "AAAA");
+        store.set("a", "entered again").unwrap();
+        store.delete("b").unwrap();
+        assert_ne!(file()["a"], "AAAA");
+        assert!(!file().contains_key("b"));
+        assert_eq!(DpapiSecretStore::new(path.clone()).get("a").unwrap().as_deref(), Some("entered again"));
+    }
+
+    #[test]
+    fn saved_keys_move_to_the_new_names_once() {
+        let store = MemorySecretStore::new();
+        store.set("ai-usage-monitor/openrouter", "old").unwrap();
+        store.set("ai-usage-monitor/cursor", "old").unwrap();
+        store.set("tokenpulse/cursor", "current").unwrap();
+        assert_eq!(migrate_legacy_secret_refs(&store).unwrap(), 1);
+        assert_eq!(store.get("tokenpulse/openrouter").unwrap().as_deref(), Some("old"));
+        assert_eq!(store.get("tokenpulse/cursor").unwrap().as_deref(), Some("current"));
+        assert_eq!(store.get("ai-usage-monitor/openrouter").unwrap(), None);
+        assert_eq!(migrate_legacy_secret_refs(&store).unwrap(), 0);
     }
 
     #[test]

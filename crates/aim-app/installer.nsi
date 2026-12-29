@@ -68,16 +68,14 @@ Section "Install"
   Sleep 500
 
   ; Remove the pre-rename "AI Usage Monitor" install: it is stopped, its files,
-  ; shortcuts and sign-in entries are removed, so two copies never start at sign-in.
-  ; Its data folder is moved by the app on first start.
+  ; and shortcuts are removed. The app moves its data folder and its "Start with
+  ; Windows" entry on the first start.
   ExecWait 'taskkill /IM "AI Usage Monitor.exe" /F'
   Sleep 500
   RMDir /r "$LOCALAPPDATA\Programs\AIUsageMonitor"
   Delete "$DESKTOP\AI Usage Monitor.lnk"
   Delete "$SMPROGRAMS\AI Usage Monitor\AI Usage Monitor.lnk"
   RMDir "$SMPROGRAMS\AI Usage Monitor"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AI Usage Monitor"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "AI Usage Monitor"
   DeleteRegKey HKCU "Software\AI Usage Monitor"
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\PrajwalPatil.AIUsageMonitor"
 
@@ -89,6 +87,7 @@ Section "Install"
   ; Versions up to 1.0.9 drew their windows with WebView2. Remove its setup
   ; program and its browser profile; nothing of the user is stored in there.
   Delete "$INSTDIR\MicrosoftEdgeWebview2Setup.exe"
+  RMDir /r "$LOCALAPPDATA\AIUsageMonitor\WebView2"
   RMDir /r "$LOCALAPPDATA\TokenPulse\WebView2"
 
   ; Registry: app registration, uninstall entry, autostart placeholder
@@ -131,5 +130,7 @@ Section "Uninstall"
   ; Written by the app itself: "Start with Windows" and notifications
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${APPNAME}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AI Usage Monitor"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "AI Usage Monitor"
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\PrajwalPatil.TokenPulse"
 SectionEnd

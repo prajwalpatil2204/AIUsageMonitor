@@ -109,8 +109,13 @@ pub fn taskbar_has_accent_color() -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn autostart_enabled() -> bool {
-    if !has_text(RUN_KEY, APP_NAME) {
-        return false;
+    autostart_entry(APP_NAME) == Some(true)
+}
+
+/// Whether the entry of this name is switched on, or nothing if there is none.
+fn autostart_entry(name: &str) -> Option<bool> {
+    if !has_text(RUN_KEY, name) {
+        return None;
     }
     // Task Manager's "Startup apps" list turns an entry off here: an odd first
     // byte means disabled.
@@ -120,7 +125,7 @@ pub fn autostart_enabled() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             &HSTRING::from(RUN_APPROVED_KEY),
-            &HSTRING::from(APP_NAME),
+            &HSTRING::from(name),
             RRF_RT_REG_BINARY,
             None,
             Some(data.as_mut_ptr().cast()),
@@ -128,7 +133,32 @@ pub fn autostart_enabled() -> bool {
         )
         .is_ok()
     };
-    !(found && data[0] % 2 == 1)
+    Some(!(found && data[0] % 2 == 1))
+}
+
+/// Name of the app before it was called TokenPulse.
+const LEGACY_NAME: &str = "AI Usage Monitor";
+
+/// Runs once per install. It takes over the choice made under the old name and
+/// otherwise applies the setting, which is on for a new install.
+pub fn set_up_autostart(upgraded: bool, wanted: bool) -> Result<()> {
+    if let Some(on) = first_autostart(autostart_entry(LEGACY_NAME), autostart_entry(APP_NAME), upgraded, wanted) {
+        set_autostart(on)?;
+    }
+    delete_value(RUN_APPROVED_KEY, LEGACY_NAME)?;
+    delete_value(RUN_KEY, LEGACY_NAME)
+}
+
+/// What to change on the first start, if anything.
+fn first_autostart(legacy: Option<bool>, current: Option<bool>, upgraded: bool, wanted: bool) -> Option<bool> {
+    match (current, legacy) {
+        // Also when it is off: then the user did that in the Task Manager.
+        (Some(_), _) => None,
+        (None, Some(on)) => Some(on),
+        // Version 1.3.1 removed the old entry without adding the new one, so a
+        // missing entry is added again if the setting is on.
+        (None, None) => (wanted && !upgraded).then_some(true),
+    }
 }
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
@@ -418,5 +448,21 @@ mod tests {
     #[test]
     fn notification_text_is_escaped() {
         assert_eq!(escape_xml("a<b> & \"c\"\u{1}"), "a&lt;b&gt; &amp; &quot;c&quot; ");
+    }
+
+    #[test]
+    fn the_first_start_keeps_the_choice_of_the_user() {
+        let (on, off) = (Some(true), Some(false));
+        // Upgrade from the old name: same choice as there.
+        assert_eq!(first_autostart(on, None, true, true), on);
+        assert_eq!(first_autostart(off, None, true, true), off);
+        assert_eq!(first_autostart(None, None, true, true), None);
+        // New install.
+        assert_eq!(first_autostart(None, None, false, true), on);
+        // Upgrade from 1.3.1, which lost the entry.
+        assert_eq!(first_autostart(None, None, false, false), None);
+        // Whatever is set under the new name stays.
+        assert_eq!(first_autostart(on, off, true, true), None);
+        assert_eq!(first_autostart(None, off, false, true), None);
     }
 }
