@@ -42,6 +42,10 @@ const RANGES: [i64; 4] = [7, 30, 90, 3650];
 const ANALYTICS_DAYS: [i64; 5] = [7, 14, 30, 90, 365];
 const BUCKETS: [&str; 4] = ["hour", "day", "week", "month"];
 const TICK: Duration = Duration::from_secs(5);
+/// Ticks between periodic dashboard reloads (6 × 5 s = 30 s).
+const LABEL_RELOAD_TICKS: u32 = 6;
+/// Ticks between periodic overlay reloads (6 × 5 s = 30 s).
+const OVERLAY_RELOAD_TICKS: u32 = 6;
 /// A shown window exists for Windows only after the next turn of the event loop.
 const WINDOW_RETRY: Duration = Duration::from_millis(10);
 /// How often a placed overlay is checked and corrected, see `check_overlay`.
@@ -312,11 +316,14 @@ impl Ui {
         self.show_tray();
         let ticks = self.ticks.get().wrapping_add(1);
         self.ticks.set(ticks);
+        // New data arrives through `request_reload` when a collection ends. The
+        // periodic reload only refreshes the time-based labels ("4 min ago",
+        // countdowns), which change by the minute, so it runs every 30 s.
         // Alerts, Settings and open filters stay as they are unless data changed.
-        if ticks % 2 == 0 && self.view.borrow().page != Page::Settings {
+        if ticks % LABEL_RELOAD_TICKS == 0 && self.view.borrow().page != Page::Settings {
             self.reload();
         }
-        if ticks % 6 == 0 {
+        if ticks % OVERLAY_RELOAD_TICKS == 0 {
             self.reload_overlay();
         }
     }
