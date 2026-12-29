@@ -1,5 +1,8 @@
 # TokenPulse
 
+[![GitHub release](https://img.shields.io/github/v/release/prajwalpatil2204/TokenPulse)](https://github.com/prajwalpatil2204/TokenPulse/releases/latest)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/tokenpulse/)
+
 A Windows desktop app that shows how much you are using local AI coding tools —
 Claude Code, Codex CLI, OpenCode, Gemini CLI, Antigravity, Cline, Cursor, GitHub
 Copilot and more — and how close you are to your subscription quota, with rings on the
