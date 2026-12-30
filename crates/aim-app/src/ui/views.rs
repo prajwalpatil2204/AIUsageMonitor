@@ -47,11 +47,6 @@ fn tile(label: &str, value: impl Into<String>, hint: impl Into<String>) -> Tile 
     Tile { label: label.into(), value: value.into(), hint: hint.into(), ..Default::default() }
 }
 
-fn with_icon(mut tile: Tile, icon: &str) -> Tile {
-    tile.icon = icon.into();
-    tile
-}
-
 fn or_dash(text: Option<&str>) -> &str {
     text.unwrap_or(f::DASH)
 }
@@ -402,6 +397,25 @@ fn layer(name: &str, hue: Hue, values: Vec<f64>) -> Layer {
     Layer { name: name.into(), hue, values }
 }
 
+/// More bars than this would be too thin.
+const MOST_BARS: usize = 62;
+
+/// Amounts per day, week and so on, on top of each other.
+fn amounts(layers: &[Layer], labels: &[String], wanted: usize, show: impl Fn(f64) -> String) -> Chart {
+    let values = collect(layers, |l| l.values.clone());
+    if labels.len() > MOST_BARS {
+        return chart(charts::stacked(&values), layers, labels, wanted, show);
+    }
+    let mut chart = chart(charts::bars(&values), layers, labels, wanted, show);
+    chart.bars = true;
+    // The labels are in the middle of the slots, not at the ends of a line.
+    let (count, last) = (labels.len() as f32, labels.len().saturating_sub(1) as f32);
+    for tick in chart.x.iter_mut().filter(|_| last > 0.0) {
+        tick.at = (tick.at * last + 0.5) / count;
+    }
+    chart
+}
+
 fn chart(plot: Plot, layers: &[Layer], labels: &[String], wanted: usize, show: impl Fn(f64) -> String) -> Chart {
     let series = layers
         .iter()
@@ -435,7 +449,7 @@ fn chart(plot: Plot, layers: &[Layer], labels: &[String], wanted: usize, show: i
             }),
         })
         .collect();
-    Chart { series, x, y, points }
+    Chart { bars: false, series, x, y, points }
 }
 
 fn labels(series: &[TimeSeriesPoint], bucket: &str) -> Vec<String> {
@@ -448,21 +462,20 @@ fn values(series: &[TimeSeriesPoint], pick: impl Fn(&TimeSeriesPoint) -> f64) ->
 
 fn usage_chart(series: &[TimeSeriesPoint], bucket: &str, wanted: usize) -> Chart {
     let layers = [
-        layer("Input", Hue::Blue, values(series, |p| p.input_tokens as f64)),
+        layer("Input", Hue::Amber, values(series, |p| p.input_tokens as f64)),
         layer("Output", Hue::Green, values(series, |p| p.output_tokens as f64)),
-        layer("Cache", Hue::Amber, values(series, |p| (p.cache_read_tokens + p.cache_write_tokens) as f64)),
+        layer("Cache", Hue::Blue, values(series, |p| (p.cache_read_tokens + p.cache_write_tokens) as f64)),
     ];
-    let plot = charts::stacked(&layers.each_ref().map(|l| l.values.clone()));
-    chart(plot, &layers, &labels(series, bucket), wanted, |v| f::tokens(v.round() as i64))
+    amounts(&layers, &labels(series, bucket), wanted, |v| f::tokens(v.round() as i64))
 }
 
+/// The estimate of aim-core contains what was reported, so only the rest is on top of it.
 fn cost_chart(series: &[TimeSeriesPoint], bucket: &str, wanted: usize) -> Chart {
     let layers = [
-        layer("Estimate", Hue::Blue, values(series, |p| p.estimated_cost_usd)),
         layer("Reported", Hue::Green, values(series, |p| p.reported_cost_usd)),
+        layer("Estimate", Hue::Blue, values(series, |p| (p.estimated_cost_usd - p.reported_cost_usd).max(0.0))),
     ];
-    let plot = charts::lines(&layers.each_ref().map(|l| l.values.clone()), None);
-    chart(plot, &layers, &labels(series, bucket), wanted, f::usd)
+    amounts(&layers, &labels(series, bucket), wanted, f::usd)
 }
 
 /// One line per limit. Limits are read at different moments, so between two
@@ -528,37 +541,18 @@ fn model_item(m: &ModelUsageRow, ctx: Context) -> Item {
 }
 
 pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderInfo], status: &MonitorStatus, ctx: Context) -> DashboardView {
-    let left = q.most_restrictive_remaining_percent;
-    let tightest_name = q
-        .providers
+    let advice = most_room(&q.providers)
+        .map(|(name, left)| format!("Most room now: {name}, {} left", f::percent(Some(left))));
+    // What was never set up or found is on the page of the providers.
+    let in_use: Vec<ProviderInfo> = providers
         .iter()
-        .find(|p| Some(&p.provider_id) == q.most_restrictive_provider.as_ref())
-        .map(|p| p.provider_name.as_str())
-        .unwrap_or_default();
-    let mut tightest = with_icon(
-        tile(
-            "Left in the tightest limit",
-            f::percent(left),
-            match &q.most_restrictive_label {
-                Some(label) if left.is_some() => format!("{tightest_name} · {label}"),
-                _ => "No current reading".into(),
-            },
-        ),
-        "\u{ec4a}",
-    );
-    tightest.tone = match left {
-        None => Tone::Neutral,
-        Some(l) if l <= 10.0 => Tone::Danger,
-        Some(l) if l <= 25.0 => Tone::Warn,
-        Some(_) => Tone::Ok,
-    };
-    let room = most_room(&q.providers).map(|(name, left)| {
-        let hint = format!("{name}, in its fullest limit");
-        let tile = tile("Most room now", format!("{} left", f::percent(Some(left))), hint);
-        with_icon(Tile { tone: Tone::Ok, ..tile }, "\u{e8e1}")
-    });
-    let active =
-        providers.iter().filter(|p| matches!(p.state, IntegrationState::Active | IntegrationState::Idle)).count();
+        .filter(|p| {
+            use IntegrationState::{Active, Blocked, Error, Idle};
+            matches!(p.state, Active | Idle | Error | Blocked)
+        })
+        .cloned()
+        .collect();
+    let others = providers.len() - in_use.len();
     let cost = totals_cost(&s.last_7_days, ctx);
     let requests = |t: &UsageTotals| format!("{} requests", f::number(t.requests));
     // Integrations that were never set up are not problems.
@@ -579,27 +573,16 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         blocks: collect(&q.providers, |b| {
             quota_block(b, q.most_restrictive_provider.as_ref() == Some(&b.provider_id), ctx.now)
         }),
-        tiles: [Some(tightest), room].into_iter().flatten().chain([
-            with_icon(
-                tile("Active integrations", format!("{active} of {}", providers.len()), "Checked in the background"),
-                "\u{e71d}",
-            ),
-            with_icon(
-                tile(
-                    "Models tracked",
-                    f::number(s.tracked_models),
-                    format!("From {} providers", s.tracked_providers),
-                ),
-                "\u{e950}",
-            ),
+        advice: advice.unwrap_or_default(),
+        tiles: vec![
             tile("Tokens today", f::tokens(s.today.total_tokens), requests(&s.today)),
             tile("Tokens, 7 days", f::tokens(s.last_7_days.total_tokens), requests(&s.last_7_days)),
             tile("Cost, 7 days", cost.text, cost.hint.unwrap_or("Estimate from list prices, not your bill".into())),
             tile("Sessions, 24 hours", f::number(s.active_sessions_24h), "With activity"),
-        ]).collect(),
+        ],
         usage: usage_chart(&s.series_14d, "day", 7),
         show_costs: ctx.estimates,
-        costs: cost_chart(&s.series_14d, "day", 3),
+        costs: cost_chart(&s.series_14d, "day", 4),
         models: collect(&s.top_models_7d, |m| model_item(m, ctx)),
         providers: collect(&s.providers_7d, |p| Item {
             key: p.provider_id.as_str().into(),
@@ -613,7 +596,12 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         } else {
             format!("Needs attention: {}. Choose it below for details.", attention.join(", "))
         },
-        health: provider_cards(providers, ctx),
+        health: provider_cards(&in_use, ctx),
+        others: match others {
+            0 => String::new(),
+            1 => "1 other tool is switched off or not on this PC.".into(),
+            n => format!("{n} other tools are switched off or not on this PC."),
+        },
         disclaimer: s.cost_disclaimer.as_str().into(),
     }
 }

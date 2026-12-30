@@ -747,10 +747,7 @@ pub fn tile(t: &Theme, tile: &Tile) -> Stateful<Div> {
         .gap(u(2.))
         .min_w_0()
         .child(
-            line(6.)
-                .justify_between()
-                .child(div().min_w_0().truncate().text_size(u(12.)).text_color(t.subtle).child(tile.label.clone()))
-                .when(!tile.icon.is_empty(), |d| d.child(icon(tile.icon.clone(), 12.).text_color(t.subtle))),
+            div().truncate().text_size(u(12.)).line_height(u(18.)).text_color(t.subtle).child(tile.label.clone()),
         )
         .child(
             div()
@@ -892,30 +889,124 @@ fn meter(t: &Theme, used: f32, tone: Tone) -> Div {
         .when(used > 0., |d| d.child(div().h_full().min_w(u(6.)).w(relative((used / 100.).min(1.))).rounded_full().bg(color)))
 }
 
-/// One card for each limit of a provider, or one that says why there is none.
-pub fn limits(t: &Theme, block: &QuotaBlock, clickable: bool) -> Vec<AnyElement> {
-    let frame = |i: usize, label: String| {
+/// The limits of all providers, one line each. Those without a number come last.
+pub fn limit_rows(t: &Theme, blocks: &[QuotaBlock], room: f32) -> Div {
+    let roomy = room >= 760.;
+    let frame = |i: usize, block: &QuotaBlock, label: String| {
         let id = block.id.clone();
+        line(18.)
+            .id(("limit", i))
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .px(u(6.))
+            .when(i > 0, |d| d.border_t_1().border_color(t.line))
+            .hover(|s| s.bg(t.hover()))
+            .focus_visible(|s| s.bg(t.soft))
+            .on_click(move |_, _, cx| {
+                let id = id.clone();
+                with_ui(cx, move |ui, cx| ui.open_provider(&id, cx))
+            })
+    };
+    let upper = |text: &str| {
+        let mut letters = text.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
+    };
+    let name_of = |row: &QuotaRow| match row.model.as_str() {
+        "" => row.label.clone(),
+        model => format!("{}, {model}", row.label),
+    };
+    let known: Vec<_> =
+        blocks.iter().flat_map(|b| b.rows.iter().filter(|r| r.used >= 0.).map(move |r| (b, r))).collect();
+    let several = known.len() > 1;
+    let mut lines: Vec<AnyElement> = Vec::new();
+    for (block, row) in known {
+        let name = name_of(row);
+        let label = format!("{}, {name}: {}, {}, {}. {}", block.title, row.main, row.left, row.resets, row.run_out);
+        let mark = if row.stale {
+            Some(Tag { text: "Old".into(), tone: Tone::Warn })
+        } else if row.tightest && several && roomy {
+            Some(Tag { text: "Tightest".into(), tone: if row.tone == Tone::Ok { Tone::Info } else { row.tone } })
+        } else {
+            None
+        };
+        let ink = if matches!(row.tone, Tone::Warn | Tone::Danger) { t.tone(row.tone) } else { t.ink };
+        let resets = if roomy || row.resets_in.is_empty() { row.resets.clone() } else { upper(&row.resets_in) };
+        let who = column(0.)
+            .flex_none()
+            .w(u(if roomy { 230. } else { 150. }))
+            .child(
+                line(8.)
+                    .child(div().min_w_0().truncate().line_height(u(18.)).font_weight(STRONG).child(name))
+                    .children(mark.map(|mark| badge(t, &mark))),
+            )
+            .child(small(t, block.title.clone()).truncate());
+        let used = column(0.)
+            .flex_none()
+            .w(u(70.))
+            .text_right()
+            .child(
+                div()
+                    .text_size(u(18.))
+                    .line_height(u(22.))
+                    .font_weight(STRONG)
+                    .text_color(ink)
+                    .child(row.main.trim_end_matches(" used").to_string()),
+            )
+            .child(small(t, row.left.clone()));
+        let when = column(0.)
+            .flex_none()
+            .w(u(if roomy { 240. } else { 150. }))
+            .text_right()
+            .child(small(t, resets).truncate().text_color(t.muted))
+            .when(!row.run_out.is_empty(), |d| {
+                d.child(small(t, upper(&row.run_out)).truncate().text_color(t.tone(Tone::Warn)))
+            });
+        lines.push(
+            frame(lines.len(), block, label)
+                .min_h(u(54.))
+                .child(who)
+                .child(div().flex_1().min_w(u(50.)).child(meter(t, row.used, row.tone)))
+                .child(used)
+                .child(when)
+                .into_any_element(),
+        );
+    }
+    let mut silent: Vec<(&QuotaBlock, String, String)> = Vec::new();
+    for block in blocks {
+        if block.rows.is_empty() {
+            let note = if block.note.is_empty() { "Not available" } else { &block.note };
+            silent.push((block, block.title.clone(), note.to_string()));
+        }
+        for row in block.rows.iter().filter(|r| r.used < 0.) {
+            let why = if row.detail.is_empty() { row.main.clone() } else { format!("{}. {}", row.main, row.detail) };
+            silent.push((block, format!("{}, {}", block.title, name_of(row)), why));
+        }
+    }
+    for (block, name, why) in silent {
+        lines.push(
+            frame(lines.len(), block, format!("{name}: {why}"))
+                .min_h(u(32.))
+                .child(
+                    small(t, name).flex_none().w(u(if roomy { 300. } else { 220. })).truncate().text_color(t.muted),
+                )
+                .child(small(t, why).flex_1().min_w_0().truncate().text_right())
+                .into_any_element(),
+        );
+    }
+    div().flex().flex_col().children(lines)
+}
+
+/// One card for each limit of a provider, or one that says why there is none.
+pub fn limits(t: &Theme, block: &QuotaBlock) -> Vec<AnyElement> {
+    let frame = |i: usize, label: String| {
         card(t)
             .id(SharedString::from(format!("limit {} {i}", block.id)))
-            .role(if clickable { Role::Button } else { Role::Group })
+            .role(Role::Group)
             .aria_label(label)
             .gap(u(0.))
-            // Seen with keyboard focus, and around the tightest limit.
-            .border_1()
-            .border_color(t.base.opacity(0.))
-            .when(block.highlighted && clickable, |d| d.border_color(t.accent.opacity(0.55)))
-            .when(clickable, |d| {
-                d.focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover()))
-                    .focus_visible(|s| s.border_color(t.accent))
-                    .on_click(move |_, _, cx| {
-                        let id = id.clone();
-                        with_ui(cx, move |ui, cx| ui.open_provider(&id, cx))
-                    })
-            })
     };
     let owner = |text: String| {
         div().flex_1().min_w_0().truncate().text_size(u(12.)).line_height(u(18.)).text_color(t.muted).child(text)
@@ -931,13 +1022,7 @@ pub fn limits(t: &Theme, block: &QuotaBlock, clickable: bool) -> Vec<AnyElement>
     let one = |(i, row): (usize, &QuotaRow)| {
         let known = row.used >= 0.;
         let label = format!("{}, {} {}: {}, {}, {}", block.title, row.label, row.model, row.main, row.left, row.resets);
-        let tag = if row.tightest && clickable {
-            Some(Tag { text: "Tightest".into(), tone: if row.tone == Tone::Ok { Tone::Info } else { row.tone } })
-        } else if row.stale {
-            Some(Tag { text: "Old".into(), tone: Tone::Warn })
-        } else {
-            None
-        };
+        let tag = row.stale.then(|| Tag { text: "Old".into(), tone: Tone::Warn });
         let ink = if matches!(row.tone, Tone::Warn | Tone::Danger) { t.tone(row.tone) } else { t.ink };
         let name = if row.model.is_empty() { row.label.clone() } else { format!("{} · {}", row.label, row.model) };
         let value = if known {
@@ -1028,7 +1113,12 @@ impl RenderOnce for Plot {
         let hovered = window.use_keyed_state(self.id, cx, |_, _| None::<usize>);
         let count = chart.points.len();
         let at = hovered.read(cx).filter(|i| *i < count);
-        let share = |i: usize| if count > 1 { i as f32 / (count - 1) as f32 } else { 0.5 };
+        let bars = chart.bars;
+        let share = |i: usize| match count {
+            _ if bars => (i as f32 + 0.5) / count as f32,
+            0 | 1 => 0.5,
+            _ => i as f32 / (count - 1) as f32,
+        };
 
         let drawn: Vec<_> = chart.series.iter().map(|s| (s.line.clone(), s.area.clone(), t.hue(s.hue))).collect();
         let lines = canvas(
@@ -1036,7 +1126,7 @@ impl RenderOnce for Plot {
             move |bounds, hitbox, window, _| {
                 for (_, area, color) in &drawn {
                     if let Some(path) = path(area, bounds, None) {
-                        window.paint_path(path, color.opacity(0.22));
+                        window.paint_path(path, color.opacity(if bars { 0.9 } else { 0.22 }));
                     }
                 }
                 for (line, _, color) in &drawn {
@@ -1050,7 +1140,8 @@ impl RenderOnce for Plot {
                     }
                     let now = (hitbox.is_hovered(window) && count > 0).then(|| {
                         let share = (event.position.x - bounds.left()) / bounds.size.width.max(px(1.));
-                        (share * (count - 1) as f32).round().clamp(0., (count - 1) as f32) as usize
+                        let place = if bars { (share * count as f32).floor() } else { (share * (count - 1) as f32).round() };
+                        place.clamp(0., (count - 1) as f32) as usize
                     });
                     if *hovered.read(cx) != now {
                         hovered.update(cx, |hovered, cx| {
@@ -1075,7 +1166,13 @@ impl RenderOnce for Plot {
             .iter()
             .map(|tick| div().absolute().left_0().right_0().top(relative(1. - tick.at)).h(px(1.)).bg(t.ink.opacity(0.08)));
         let moment = at.map(|i| {
-            div().absolute().top_0().bottom_0().left(relative(share(i))).w(px(1.)).bg(t.ink.opacity(0.35))
+            let mark = div().absolute().top_0().bottom_0();
+            if bars {
+                let slot = 1. / count as f32;
+                mark.left(relative(i as f32 * slot)).w(relative(slot)).bg(t.hover())
+            } else {
+                mark.left(relative(share(i))).w(px(1.)).bg(t.ink.opacity(0.35))
+            }
         });
         let values = at.map(|i| {
             let point = &chart.points[i];

@@ -164,6 +164,11 @@ fn run(command: Command) {
     }
 }
 
+/// Ends the app, as Exit in the menu does.
+pub fn quit() {
+    run(Command::Quit);
+}
+
 unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let taskbar_created = *TASKBAR_CREATED.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")));
@@ -173,7 +178,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
     }
     if message == WM_CLOSE {
         // Someone asks the app to end. Without this only the icon would go.
-        run(Command::Quit);
+        quit();
         return LRESULT(0);
     }
     if message != WM_ICON {

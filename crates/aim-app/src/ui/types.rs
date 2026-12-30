@@ -51,7 +51,6 @@ pub struct Tile {
     pub value: String,
     pub hint: String,
     pub tone: Tone,
-    pub icon: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,6 +144,8 @@ pub struct HoverPoint {
 
 #[derive(Debug, Clone, Default)]
 pub struct Chart {
+    /// Every point has a slot of its own, instead of a place on a line.
+    pub bars: bool,
     pub series: Vec<Series>,
     pub x: Vec<Tick>,
     pub y: Vec<Tick>,
@@ -262,6 +263,8 @@ pub struct ProviderCard {
 pub struct DashboardView {
     pub updated: String,
     pub reported: Tag,
+    /// The provider with the most left, if there is a choice.
+    pub advice: String,
     pub blocks: Vec<QuotaBlock>,
     pub tiles: Vec<Tile>,
     pub usage: Chart,
@@ -271,6 +274,8 @@ pub struct DashboardView {
     pub providers: Vec<Item>,
     pub attention: String,
     pub health: Vec<ProviderCard>,
+    /// How many tools are not in the list.
+    pub others: String,
     pub disclaimer: String,
 }
 

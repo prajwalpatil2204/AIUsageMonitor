@@ -19,7 +19,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsWindow, LoadCursorW, RegisterClassW,
     SetWindowLongPtrW, SetWindowTextW, UpdateLayeredWindow, GWLP_USERDATA, IDC_ARROW, ULW_ALPHA, WINDOW_EX_STYLE,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_CLOSE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Colors are 0xAARRGGBB.
@@ -92,6 +92,12 @@ impl Drop for Panel {
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_CLOSE {
+        // The panels have no close button. This is Windows or another program that
+        // asks the app to end, and it asks only one of its windows.
+        crate::tray::quit();
+        return LRESULT(0);
+    }
     let handler = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Handler;
     let answer = handler.as_ref().and_then(|handler| handler(hwnd, message, wparam, lparam));
     answer.unwrap_or_else(|| DefWindowProcW(hwnd, message, wparam, lparam))
