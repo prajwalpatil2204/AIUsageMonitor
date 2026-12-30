@@ -1,38 +1,71 @@
+<div align="center">
+
+<img src="crates/aim-app/icons/128x128.png" width="96" alt="TokenPulse logo">
+
 # TokenPulse
+
+**See how much of your AI coding limits is left, right on the Windows taskbar.**
 
 [![Latest release](https://img.shields.io/github/v/release/prajwalpatil2204/TokenPulse)](https://github.com/prajwalpatil2204/TokenPulse/releases/latest)
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/tokenpulse/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-TokenPulse is a Windows app that shows how much of your AI coding tool limits you
-have used. It reads the usage data your tools already save on your PC and shows
-it on the taskbar, in an overlay, and in a dashboard.
+[Download](https://github.com/prajwalpatil2204/TokenPulse/releases/latest) ·
+[Supported tools](#supported-tools) ·
+[Privacy](#privacy) ·
+[Changelog](CHANGELOG.md)
 
-Supported tools include Claude Code, Codex CLI, OpenCode, Cursor, GitHub Copilot,
-Gemini CLI, Antigravity, Cline and more. See [Supported tools](#supported-tools).
+</div>
+
+TokenPulse is a native Windows app, written in Rust by Prajwal Patil. It reads the
+usage data that Claude Code, Codex CLI, OpenCode, Gemini CLI, Cline and other tools
+already save on your PC, and shows it on the taskbar, in a small overlay and in a
+dashboard. Your usage data is never uploaded.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+  <img src="docs/images/dashboard-light.png" alt="The dashboard: limits with their reset times, tokens and costs per day">
+</picture>
+
+*All pictures show sample data.*
 
 ## Features
 
-- **Quota monitoring:** limit windows reported by the provider, with reset
-  countdowns and the tightest window highlighted.
-- **Run-out estimate:** whether a limit is likely to run out before it resets,
-  based on your recent pace. It is labelled as an estimate.
-- **Usage history:** per-request token counts and costs, rolled up by day and
-  filterable by provider, tool, model and date.
-- **Analytics:** daily and hourly series, breakdowns by provider, model and
-  project, and estimated API-equivalent costs.
-- **Taskbar rings:** one ring per provider, filled by its fullest limit.
-- **Overlay:** a small window above the taskbar that never takes keyboard focus.
-- **Alerts:** threshold, reset, disconnect and stale-data notifications as Windows
-  toasts, with a cooldown per rule.
-- **MCP server:** lets AI tools on your PC ask how much of each limit is left.
-  It is off until you connect a tool.
-- **Tray:** open the dashboard, toggle the overlay and rings, refresh, start with
-  Windows, or quit.
+| | |
+| --- | --- |
+| **Limits at a glance** | Every limit your tools report, how full it is and when it resets. |
+| **Run-out estimate** | Tells you when a limit will probably run out before it resets. |
+| **Taskbar rings** | One ring for each provider, filled by its fullest limit. |
+| **Overlay** | A small panel above the taskbar that never takes the keyboard focus. |
+| **Usage and costs** | Tokens and estimated API costs by day, model, project and session. |
+| **Alerts** | Windows notifications for limits, resets, unusual use and lost connections. |
+| **MCP server** | Lets your AI tools ask how much is left. Off until you connect one. |
+| **Your look** | Light or dark, with an Opaque, Acrylic, Mica or Mica Alt background. |
 
-The app is native and has no browser engine. Measured on one PC, it uses 6 to
-12 MB of memory in the tray. The dashboard is drawn by the graphics card and adds
-about 55 MB, and as much graphics memory, while it is open.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/overlay-dark.png">
+    <img src="docs/images/overlay-light.png" alt="The overlay with the limits of two providers">
+  </picture><br>
+  <img src="docs/images/rings.png" alt="The rings on the taskbar">
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/analytics-dark.png">
+  <img src="docs/images/analytics-light.png" alt="The Analytics page: tokens and costs per day, by provider and by model">
+</picture>
+
+## Memory use
+
+TokenPulse has no browser engine. The dashboard only exists while its window is open.
+The overlay, the rings and the tray icon do not need the graphics card. Measured on
+one PC with Windows 11:
+
+| | Memory | Graphics memory |
+| --- | --- | --- |
+| In the tray, with rings and overlay | about 5 MB | none |
+| Dashboard open | about 50 MB | about 43 MB |
+| Dashboard closed again | about 9 MB | none |
 
 ## Installation
 
@@ -41,7 +74,8 @@ about 55 MB, and as much graphics memory, while it is open.
 2. Run the installer. It installs for the current user and needs no administrator
    rights.
 
-Requirements: 64-bit Windows 10 or Windows 11.
+Requirements: 64-bit Windows 10 or Windows 11. The Acrylic background needs Windows 10
+1809 or newer, Mica and Mica Alt need Windows 11 22H2 or newer.
 
 The installer is not code-signed, so Windows SmartScreen may warn that it is from
 an unknown publisher. Choose **More info**, then **Run anyway**. Each release lists
@@ -69,7 +103,7 @@ AI tool can read your remaining limits and usage.
 The server only reads TokenPulse's local database. It changes nothing and has no
 network access.
 
-## Honesty rules
+## Where the numbers come from
 
 TokenPulse does not invent numbers. Every percentage, cost and token count is
 traceable to a source, and the app labels each one:
@@ -147,8 +181,8 @@ cargo test --workspace
 cargo build --release -p tokenpulse   # target\release\tokenpulse.exe
 ```
 
-To run a build without touching your own data, point it at another folder. Only
-one copy of the app can run at a time, so close the installed one first:
+To run a build without touching your own data, point it at another folder. It can
+run next to the installed app:
 
 ```powershell
 $env:AIM_DATA_DIR = "C:\Temp\aim-test"
@@ -164,7 +198,8 @@ The installer and the release process are described in
 crates/aim-core/   providers, engine, storage, limits, prices (no interface)
 crates/aim-app/    Windows app: interface (src/ui), overlay, tray, installer
 crates/aim-cli/    command-line tool over the core
-docs/              providers, building, privacy
+docs/              providers, building, privacy, pictures
+vendor/            the Direct3D renderer of GPUI, changed to use less memory
 ```
 
 ## Documentation

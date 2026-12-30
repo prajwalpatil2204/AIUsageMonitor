@@ -12,8 +12,8 @@ cargo build --release -p tokenpulse  # target/release/tokenpulse.exe
 
 `--page models` or `--page settings/3` opens the dashboard at that page.
 
-To try a build without touching your own data, point it at another folder. Only
-one copy of the app runs at a time, so close the installed one first:
+To try a build without touching your own data, point it at another folder. It
+can run next to the installed app:
 
 ```powershell
 $env:AIM_DATA_DIR = "C:\Temp\aim-test"
