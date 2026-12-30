@@ -211,10 +211,9 @@ fn quota_cards(t: &Theme, blocks: &[QuotaBlock], room: f32) -> Div {
 }
 
 fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
-    let title = heading_with(t, "Subscription limits", "", badge(t, &v.reported));
+    let head = (!v.blocks.is_empty()).then(|| heading_with(t, "Subscription limits", "", badge(t, &v.reported)));
     let limits = if v.blocks.is_empty() {
-        named_card(t, "limits")
-            .child(empty(t, "No limits yet. Choose Collect now", "Percentages are never estimated from token counts."))
+        empty(t, "No limits yet. Choose Collect now", "Percentages are never estimated from token counts.")
             .into_any_element()
     } else {
         quota_cards(t, &v.blocks, room).into_any_element()
@@ -242,7 +241,7 @@ fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
             d.child(banner(t, &Tag { text: v.attention.clone(), tone: Tone::Warn }, None))
         })
         .child(div().flex().flex_col().children(v.health.iter().enumerate().map(|(i, card)| connection(t, card, i == 0))));
-    page.child(title)
+    page.children(head)
         .child(limits)
         .child(tiles(t, fitting(room, 200., 4), &v.tiles))
         .child(pair((2., 1.), usage, cost))
@@ -505,13 +504,15 @@ fn models(page: Div, ui: &Ui, t: &Theme, v: &ModelsView, room: f32) -> Div {
             d.child(bars(t, &v.bars))
         }
     });
+    let detail = v.has_detail.then(|| panel(t, &v.detail_title, &v.detail_sub).child(facts(t, &v.detail_facts)));
+    let side = column(GAP).children(detail).when(!v.bars.is_empty(), |d| d.child(shares));
     let page = page.child(tiles(t, 4, &v.tiles));
-    if v.bars.is_empty() {
+    if !v.has_detail && v.bars.is_empty() {
         page.child(list)
     } else if room >= WIDE_ROOM {
-        page.child(pair((3., 1.), list, shares))
+        page.child(beside(GAP).child(share(3.).child(list)).child(share(1.).child(side)))
     } else {
-        page.child(list).child(shares)
+        page.child(list).child(side)
     }
 }
 
