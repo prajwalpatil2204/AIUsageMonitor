@@ -577,10 +577,11 @@ fn sessions(page: Div, t: &Theme, v: &SessionsView, room: f32) -> Div {
 
 fn alerts(page: Div, ui: &Ui, t: &Theme, v: &AlertsView) -> Div {
     let add = line(8.)
+        .flex_wrap()
         .pt(u(12.))
         .border_t_1()
         .border_color(t.line)
-        .child(div().flex_1().font_weight(MEDIUM).child("Add a warning at"))
+        .child(div().flex_1().min_w(u(120.)).font_weight(MEDIUM).child("Add a warning at"))
         .child(Number {
             id: "new warning".into(),
             label: "new warning in percent".into(),
