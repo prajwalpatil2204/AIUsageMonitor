@@ -3,7 +3,7 @@
 param([string]$Exe = 'target/release/tokenpulse.exe', [string]$Out = 'shots')
 Add-Type -AssemblyName System.Drawing
 if (-not ('Shot' -as [type])) {
-Add-Type -ReferencedAssemblies System.Drawing @'
+Add-Type -ReferencedAssemblies System.Drawing, System.Drawing.Common @'
 using System; using System.Text; using System.Drawing; using System.Runtime.InteropServices;
 public static class Shot {
   public delegate bool P(IntPtr h, IntPtr l);
