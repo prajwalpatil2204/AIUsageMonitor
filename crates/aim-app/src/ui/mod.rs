@@ -1303,7 +1303,8 @@ impl Render for Ui {
         let t = &Theme::of(cx);
         let width = window.viewport_size().width / px(1.);
         let wide = width >= MENU_FROM;
-        let room = width - if wide { MENU } else { MENU_ICONS } - 2. * EDGE;
+        // The page is on a card with a margin of 12 on its right.
+        let room = width - if wide { MENU } else { MENU_ICONS } - 12. - 2. * EDGE;
 
         let update = self.new_version().map(|version| {
             let text = format!("Version {version} is available. You have version {}.", aim_core::APP_VERSION);

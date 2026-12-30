@@ -514,7 +514,7 @@ impl RenderOnce for Select {
             .bg(t.content)
             .text_size(u(13.))
             .cursor_pointer()
-            .hover(|s| s.bg(t.raised))
+            .hover(|s| s.bg(t.hover()))
             .focus_visible(|s| s.border_color(t.accent))
             .on_click(on_click)
             .on_key_down(on_key)
@@ -818,7 +818,7 @@ pub fn items(t: &Theme, list: &[Item], click: Option<fn(&str, &mut App)>) -> Div
                 d.focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .hover(|s| s.bg(t.raised))
+                    .hover(|s| s.bg(t.hover()))
                     .focus_visible(|s| s.bg(t.soft))
                     .on_click(move |_, _, cx| click(&key, cx))
             })
@@ -843,6 +843,27 @@ pub fn items(t: &Theme, list: &[Item], click: Option<fn(&str, &mut App)>) -> Div
     }))
 }
 
+/// The colored part of a bar.
+fn filled(t: &Theme, bar: &Bar) -> Div {
+    div().h_full().min_w(u(3.)).w(relative(bar.share.clamp(0., 1.))).rounded(u(3.)).bg(t.hue(bar.hue))
+}
+
+/// Bars below their names, for a panel at the side.
+pub fn narrow_bars(t: &Theme, list: &[Bar]) -> Div {
+    column(10.).children(list.iter().enumerate().map(|(i, bar)| {
+        let names = line(8.)
+            .child(div().flex_1().min_w_0().truncate().text_color(t.muted).child(bar.name.clone()))
+            .child(div().flex_none().font_weight(MEDIUM).child(bar.value.clone()));
+        column(3.)
+            .id(("bar", i))
+            .role(Role::ListItem)
+            .aria_label(format!("{}: {}", bar.name, bar.value))
+            .text_size(u(12.))
+            .child(names)
+            .child(div().h(u(6.)).child(filled(t, bar)))
+    }))
+}
+
 pub fn bars(t: &Theme, list: &[Bar]) -> Div {
     column(8.).children(list.iter().enumerate().map(|(i, bar)| {
         line(12.)
@@ -851,16 +872,7 @@ pub fn bars(t: &Theme, list: &[Bar]) -> Div {
             .aria_label(format!("{}: {}", bar.name, bar.value))
             .text_size(u(12.))
             .child(div().flex_none().w(u(150.)).truncate().text_color(t.muted).child(bar.name.clone()))
-            .child(
-                div().flex_1().h(u(12.)).child(
-                    div()
-                        .h_full()
-                        .min_w(u(3.))
-                        .w(relative(bar.share.clamp(0., 1.)))
-                        .rounded(u(3.))
-                        .bg(t.hue(bar.hue)),
-                ),
-            )
+            .child(div().flex_1().h(u(12.)).child(filled(t, bar)))
             .child(div().flex_none().w(u(64.)).text_right().font_weight(MEDIUM).child(bar.value.clone()))
     }))
 }
@@ -894,7 +906,7 @@ pub fn limits(t: &Theme, block: &QuotaBlock, clickable: bool) -> Vec<AnyElement>
                 d.focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .hover(|s| s.bg(t.raised))
+                    .hover(|s| s.bg(t.hover()))
                     .focus_visible(|s| s.border_color(t.accent))
                     .on_click(move |_, _, cx| {
                         let id = id.clone();
@@ -1209,7 +1221,7 @@ pub fn table(t: &Theme, table: &Table) -> Stateful<Div> {
                 d.focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .when(!row.selected, |d| d.hover(|s| s.bg(t.raised)))
+                    .when(!row.selected, |d| d.hover(|s| s.bg(t.hover())))
                     .focus_visible(|s| s.bg(t.soft))
                     .on_click(move |_, _, cx| {
                         let (id, key) = (id.clone(), key.clone());
@@ -1217,7 +1229,7 @@ pub fn table(t: &Theme, table: &Table) -> Stateful<Div> {
                     })
             })
             .children(row.cells.iter().zip(&table.columns).map(|(one, column)| {
-                share(column.share).px(u(6.)).child(cell(t, &table.id, &row.key, one, column.right))
+                share(column.share).px(u(6.)).overflow_hidden().child(cell(t, &table.id, &row.key, one, column.right))
             }))
     });
     let turn = |id: &'static str, text: &'static str, way: i32, on: bool| {
