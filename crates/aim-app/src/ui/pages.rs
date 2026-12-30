@@ -241,11 +241,21 @@ fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
             d.child(banner(t, &Tag { text: v.attention.clone(), tone: Tone::Warn }, None))
         })
         .child(div().flex().flex_col().children(v.health.iter().enumerate().map(|(i, card)| connection(t, card, i == 0))));
+    // Until something has been recorded, the charts would only be empty frames.
+    let idle = v.usage.points.is_empty() && v.models.is_empty() && v.providers.is_empty();
+    let charts = if idle {
+        named_card(t, "usage")
+            .child(empty(t, "No usage recorded yet", "Charts and rankings appear after your first request."))
+            .into_any_element()
+    } else {
+        pair((2., 1.), usage, cost).into_any_element()
+    };
+    let rankings = (!idle).then(|| pair((1., 1.), models, providers));
     page.children(head)
         .child(limits)
         .child(tiles(t, fitting(room, 200., 4), &v.tiles))
-        .child(pair((2., 1.), usage, cost))
-        .child(pair((1., 1.), models, providers))
+        .child(charts)
+        .children(rankings)
         .child(connections)
         .child(small(t, v.disclaimer.clone()).text_size(u(11.)))
 }
