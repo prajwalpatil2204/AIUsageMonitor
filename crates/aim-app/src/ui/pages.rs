@@ -125,7 +125,7 @@ pub fn title(ui: &Ui, t: &Theme) -> (String, String, Vec<AnyElement>) {
             Some(PageView::Dashboard(d)) => simple("Dashboard", &d.updated),
             _ => simple("Dashboard", ""),
         },
-        Page::Providers => simple("Providers", "Each tool, what it reads on this computer, and when it last reported."),
+        Page::Providers => simple("Providers", ""),
         Page::Provider => match &ui.shown {
             Some(PageView::Provider(p)) => simple(&p.name, &p.description),
             _ => simple("Provider", ""),
@@ -140,7 +140,7 @@ pub fn title(ui: &Ui, t: &Theme) -> (String, String, Vec<AnyElement>) {
             let note = "Claude requests made through OpenCode also appear under Claude Code, and count once in the totals.";
             ("OpenCode".into(), note.into(), vec![range])
         }
-        Page::Models => simple("Models", "Every model your tools have used."),
+        Page::Models => simple("Models", ""),
         Page::Analytics => {
             let (names, index) = filter(
                 "All providers",
@@ -158,7 +158,7 @@ pub fn title(ui: &Ui, t: &Theme) -> (String, String, Vec<AnyElement>) {
                     ui.choose(cx, |v| v.analytics_provider = super::picked(&v.analytics_providers, i).map(|p| p.0))
                 }),
             ];
-            ("Analytics".into(), "Tokens and costs over time.".into(), controls)
+            ("Analytics".into(), String::new(), controls)
         }
         Page::Sessions => {
             let (names, index) =
@@ -170,11 +170,11 @@ pub fn title(ui: &Ui, t: &Theme) -> (String, String, Vec<AnyElement>) {
                     v.pages.clear();
                 })
             });
-            ("Sessions".into(), "Choose one to see its details.".into(), vec![tool])
+            ("Sessions".into(), String::new(), vec![tool])
         }
         Page::Alerts => {
             let read = button("read", "Mark all read").on(t, act(|ui, cx| ui.mark_read(cx)));
-            ("Alerts".into(), "Windows notifications about your limits and tools.".into(), vec![read])
+            ("Alerts".into(), String::new(), vec![read])
         }
         Page::Settings => simple("Settings", "Changes are saved right away."),
     }
@@ -214,11 +214,7 @@ fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
     let title = heading_with(t, "Subscription limits", "", badge(t, &v.reported));
     let limits = if v.blocks.is_empty() {
         named_card(t, "limits")
-            .child(empty(
-                t,
-                "No limits collected yet",
-                "Choose Collect now. Percentages are never estimated from token counts.",
-            ))
+            .child(empty(t, "No limits yet. Choose Collect now", "Percentages are never estimated from token counts."))
             .into_any_element()
     } else {
         quota_cards(t, &v.blocks, room).into_any_element()
@@ -510,7 +506,9 @@ fn models(page: Div, ui: &Ui, t: &Theme, v: &ModelsView, room: f32) -> Div {
         }
     });
     let page = page.child(tiles(t, 4, &v.tiles));
-    if room >= WIDE_ROOM {
+    if v.bars.is_empty() {
+        page.child(list)
+    } else if room >= WIDE_ROOM {
         page.child(pair((3., 1.), list, shares))
     } else {
         page.child(list).child(shares)

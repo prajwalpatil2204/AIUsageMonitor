@@ -82,15 +82,10 @@ pub fn heading_with(t: &Theme, title: impl Into<SharedString>, note: impl Into<S
         .child(div().flex_none().child(end))
 }
 
-/// Said in place of something that has no data yet.
+/// Said in place of something that has no data yet: one muted line.
 pub fn empty(t: &Theme, title: &str, note: &str) -> Div {
-    column(4.)
-        .items_center()
-        .text_center()
-        .px(u(24.))
-        .py(u(26.))
-        .child(div().text_size(u(13.)).font_weight(MEDIUM).child(title.to_string()))
-        .when(!note.is_empty(), |d| d.child(small(t, note.to_string())))
+    let text = if note.is_empty() { title.to_string() } else { format!("{title}. {note}") };
+    div().py(u(14.)).text_size(u(12.)).line_height(u(17.)).text_color(t.subtle).child(text)
 }
 
 pub fn badge(t: &Theme, tag: &Tag) -> Div {
