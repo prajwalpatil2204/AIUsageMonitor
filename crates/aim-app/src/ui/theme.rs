@@ -2,13 +2,18 @@
 
 use super::types::{Hue, Tone};
 use crate::native;
+use aim_core::settings::Material;
 use gpui::{rems, rgb, App, Global, Hsla, Rems};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
-    /// Behind the menu and the cards.
+    pub material: Material,
+    /// Behind the menu and the title bar. The material shows through it.
+    pub window: Hsla,
+    /// Behind the cards.
+    pub page: Hsla,
     pub base: Hsla,
     pub content: Hsla,
     pub raised: Hsla,
@@ -34,6 +39,9 @@ impl Theme {
         if dark {
             Theme {
                 dark,
+                material: Material::Opaque,
+                window: color(0x101012),
+                page: color(0x18191b),
                 base: color(0x101012),
                 content: color(0x18191b),
                 raised: color(0x1f2022),
@@ -49,6 +57,9 @@ impl Theme {
         } else {
             Theme {
                 dark,
+                material: Material::Opaque,
+                window: color(0xf3f3f6),
+                page: color(0xffffff),
                 base: color(0xf3f3f6),
                 content: color(0xffffff),
                 raised: color(0xf7f7fa),
@@ -62,6 +73,14 @@ impl Theme {
                 track: color(0xe6e6ec),
             }
         }
+    }
+
+    /// The same colors on a material of Windows. `tint` is the share of the own color over it.
+    pub fn on(self, material: Material, tint: f32) -> Theme {
+        if material == Material::Opaque {
+            return self;
+        }
+        Theme { material, window: self.base.opacity(tint), page: self.content.opacity(0.7), ..self }
     }
 
     pub fn of(cx: &App) -> Theme {
@@ -143,6 +162,19 @@ mod tests {
         };
         let (a, b) = (light(a) + 0.05, light(b) + 0.05);
         a.max(b) / a.min(b)
+    }
+
+    /// Windows 10 only blurs, so in the worst case there is plain black or white behind.
+    #[test]
+    fn text_can_be_read_on_a_blurred_window() {
+        for dark in [false, true] {
+            let t = Theme::new(dark).on(Material::Acrylic, 0.9);
+            let behind: Hsla = if dark { color(0xffffff) } else { color(0x000000) };
+            let back: Hsla = behind.blend(t.window);
+            for text in [t.ink, t.muted] {
+                assert!(contrast(text, back) >= 4.5, "dark {dark}: {text:?}: {}", contrast(text, back));
+            }
+        }
     }
 
     #[test]

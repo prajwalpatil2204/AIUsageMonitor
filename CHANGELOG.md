@@ -18,6 +18,9 @@ called AI Usage Monitor; the entries below keep that name.
 
 ### Added
 
+- Theme styles for the dashboard: Opaque, Acrylic, Mica and Mica Alt, in Settings →
+  General. Windows 11 22H2 or newer has all of them, Windows 10 has Opaque and Acrylic.
+  Opaque stays the default.
 - The licenses of all libraries come with the app: Settings → About.
 - `TokenPulse.exe --page models` opens the dashboard at a page.
 
