@@ -314,7 +314,7 @@ fn provider_card(t: &Theme, provider: &ProviderCard) -> Stateful<Div> {
         .child(small(t, provider.description.clone()).text_color(t.muted))
         .child(abilities)
         .when(!provider.message.is_empty(), |d| {
-            d.child(small(t, provider.message.clone()).p(u(9.)).rounded(u(6.)).bg(t.raised).text_color(t.muted))
+            d.child(small(t, provider.message.clone()).p(u(9.)).rounded(u(6.)).bg(t.soft).text_color(t.muted))
         })
         .when(!provider.error.is_empty(), |d| {
             d.child(small(t, provider.error.clone()).text_color(t.tone(Tone::Danger)))
