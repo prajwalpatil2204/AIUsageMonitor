@@ -32,7 +32,7 @@ use chrono::Utc;
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt as _;
 use gpui::{
-    actions, div, img, point, prelude::*, px, size, AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, Entity,
+    actions, div, img, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, Entity,
     FocusHandle, Global, GraphicalEnvironment, Image, ImageFormat, KeyBinding, QuitMode, Role, ScrollHandle, Stateful,
     Task, TitlebarOptions, Window, WindowBounds, WindowOptions, WindowingRequest,
 };
@@ -63,7 +63,7 @@ const NOTICE_TIME: Duration = Duration::from_secs(8);
 const WINDOW: (f64, f64) = (1180.0, 760.0);
 const SMALLEST: (f32, f32) = (760.0, 480.0);
 /// Width of the menu, and below which width of the window it only has icons.
-const MENU: f32 = 208.0;
+const MENU: f32 = 232.0;
 const MENU_ICONS: f32 = 60.0;
 const MENU_FROM: f32 = 960.0;
 /// Space around the page.
@@ -1128,6 +1128,17 @@ const MENU_ITEMS: [(Page, &str, &str); 8] = [
     (Page::Settings, "Settings", "\u{e713}"),
 ];
 
+/// The heading that starts a group of pages in the sidebar.
+fn group_label(page: Page) -> Option<&'static str> {
+    match page {
+        Page::Dashboard => Some("Overview"),
+        Page::Providers => Some("Providers"),
+        Page::Opencode => Some("Usage"),
+        Page::Alerts => Some("Watch"),
+        _ => None,
+    }
+}
+
 fn logo() -> Arc<Image> {
     static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
     let load = || Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../icons/128x128.png").to_vec()));
@@ -1147,9 +1158,10 @@ impl Ui {
                 d.child(column(0.).flex_1().min_w_0().child(name).child(status))
             });
         let current = if self.view.page == Page::Provider { Page::Providers } else { self.view.page };
-        let entries = MENU_ITEMS.iter().map(|(page, title, symbol)| {
+        let entries = MENU_ITEMS.iter().flat_map(|(page, title, symbol)| {
             let (page, on) = (*page, *page == current);
-            line(12.)
+            let label = group_label(page).filter(|_| wide).map(|text| small(t, text).px(u(12.)).pt(u(10.)).pb(u(2.)).into_any_element());
+            let entry = line(12.)
                 .id(*title)
                 .role(Role::Tab)
                 .aria_label(*title)
@@ -1168,6 +1180,8 @@ impl Ui {
                 .on_click(move |_, _, cx| with_ui(cx, |ui, cx| ui.go_to(page, cx)))
                 .child(icon(*symbol, 15.).when(!on, |d| d.text_color(t.muted)))
                 .when(wide, |d| d.child(*title))
+                .into_any_element();
+            label.into_iter().chain(std::iter::once(entry)).collect::<Vec<AnyElement>>()
         });
         let overlay = if self.settings.overlay.enabled { "Hide overlay" } else { "Show overlay" };
         let overlay = button("overlay", if wide { overlay } else { "" })
@@ -1181,13 +1195,24 @@ impl Ui {
             .h_full()
             .px(u(8.))
             .py(u(14.))
-            .border_r_1()
-            .border_color(t.line)
             .child(brand)
             .child(column(2.).id("menu").role(Role::TabList).children(entries))
             .child(div().flex_1())
             .child(div().flex().flex_col().px(u(if wide { 4. } else { 2. })).child(overlay))
-            .when(wide, |d| d.child(small(t, self.monitor_text.clone()).text_size(u(11.)).px(u(4.)).pt(u(8.))))
+    }
+
+    /// The line at the bottom of the window: what is monitored, and the last collection.
+    fn status_bar(&self, t: &Theme) -> Div {
+        let sync = if self.collecting() { "Collecting data…".to_string() } else { self.sync_text.clone() };
+        line(0.)
+            .flex_none()
+            .h(u(28.))
+            .px(u(EDGE))
+            .border_t_1()
+            .border_color(t.line)
+            .child(small(t, self.monitor_text.clone()).truncate())
+            .child(div().flex_1())
+            .child(small(t, sync).truncate())
     }
 
     fn header(&self, t: &Theme) -> Div {
@@ -1286,9 +1311,22 @@ impl Render for Ui {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(t))
-                    .when(has_messages, |d| d.child(messages))
-                    .child(page),
+                    .pr(u(12.))
+                    .pb(u(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .rounded(u(8.))
+                            .bg(t.content)
+                            .overflow_hidden()
+                            .child(self.header(t))
+                            .when(has_messages, |d| d.child(messages))
+                            .child(page)
+                            .child(self.status_bar(t)),
+                    ),
             )
     }
 }

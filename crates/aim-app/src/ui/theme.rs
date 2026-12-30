@@ -34,10 +34,10 @@ impl Theme {
         if dark {
             Theme {
                 dark,
-                base: color(0x1b1b1f),
-                content: color(0x26262c),
-                raised: color(0x2d2d34),
-                line: color(0x3a3a42),
+                base: color(0x101012),
+                content: color(0x18191b),
+                raised: color(0x1f2022),
+                line: color(0x2a2b2e),
                 ink: color(0xf2f2f5),
                 muted: color(0xb8b8c2),
                 subtle: color(0x9a9aa5),

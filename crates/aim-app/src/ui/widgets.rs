@@ -49,7 +49,7 @@ pub fn icon(symbol: impl Into<SharedString>, size: f32) -> Div {
 }
 
 pub fn card(t: &Theme) -> Div {
-    column(12.).min_w_0().p(u(16.)).rounded(u(8.)).border_1().border_color(t.line).bg(t.content)
+    column(12.).min_w_0().p(u(16.)).rounded(u(8.)).border_1().border_color(t.line).bg(t.raised)
 }
 
 /// Title of a card, with an explanation if there is one.
