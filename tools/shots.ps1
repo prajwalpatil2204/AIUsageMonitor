@@ -4,7 +4,7 @@ param([string]$Exe = 'target/release/tokenpulse.exe', [string]$Out = 'shots')
 Add-Type -AssemblyName System.Drawing
 if (-not ('Shot' -as [type])) {
 Add-Type -ReferencedAssemblies System.Drawing @'
-using System; using System.Text; using System.Drawing; using System.Collections.Generic; using System.Runtime.InteropServices;
+using System; using System.Text; using System.Drawing; using System.Runtime.InteropServices;
 public static class Shot {
   public delegate bool P(IntPtr h, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
@@ -14,15 +14,15 @@ public static class Shot {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  public static List<string> Take(uint pid, string prefix) {
-    var found = new List<string>();
+  public static string Take(uint pid, string prefix) {
+    string found = "";
     EnumWindows((h, l) => {
       uint p; GetWindowThreadProcessId(h, out p);
       if (p != pid || !IsWindowVisible(h)) return true;
       R r; GetWindowRect(h, out r); int w = r.Rr - r.L, y = r.B - r.T;
       if (w < 200 || y < 200) return true;
       using (var b = new Bitmap(w, y)) { using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
-        string f = prefix + ".png"; b.Save(f); found.Add(f); }
+        string f = prefix + ".png"; b.Save(f); found = f; }
       return false; }, IntPtr.Zero);
     return found;
   }
@@ -43,8 +43,8 @@ foreach ($mode in 'light', 'dark') {
     $p.Refresh()
     if ($p.HasExited) { "$mode $page EXITED $($p.ExitCode)"; continue }
     $name = ($page -replace '/', '-')
-    $shots = [Shot]::Take([uint32]$p.Id, (Join-Path $Out "$mode-$name"))
-    "$mode $page -> $($shots -join ', ')"
+    $shot = [Shot]::Take([uint32]$p.Id, (Join-Path $Out "$mode-$name"))
+    "$mode $page -> $shot"
     Stop-Process -Id $p.Id -Force
     Start-Sleep -Seconds 1
   }
