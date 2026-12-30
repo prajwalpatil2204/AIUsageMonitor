@@ -3,6 +3,13 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
+## [1.6.1] — 2026-12-31
+
+### Fixed
+
+- The buttons in the title bar of the dashboard (minimize, maximize and close) work
+  again. In 1.6.0 they only moved the window.
+
 ## [1.6.0] — 2026-12-30
 
 ### Changed

@@ -7,7 +7,7 @@ exclude = ["vendor"]
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 [workspace.package]
-version = "1.6.0"
+version = "1.6.1"
 authors = ["Prajwal Patil"]
 edition = "2021"
 rust-version = "1.95"

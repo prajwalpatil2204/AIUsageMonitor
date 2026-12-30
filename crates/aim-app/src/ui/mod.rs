@@ -1289,9 +1289,11 @@ impl Ui {
             .flex_none()
             .h(u(36.))
             .w_full()
-            .window_control_area(WindowControlArea::Drag)
             .child(
+                // Only the free part moves the window: GPUI takes the first area under the
+                // pointer, so an area around the buttons would take their clicks.
                 line(8.)
+                    .window_control_area(WindowControlArea::Drag)
                     .flex_1()
                     .h_full()
                     .pl(u(12.))
