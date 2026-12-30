@@ -161,7 +161,7 @@ The installer and the release process are described in
 
 ```
 crates/aim-core/   providers, engine, storage, limits, prices (no interface)
-crates/aim-app/    Windows app: interface (ui/*.slint), overlay, tray, installer
+crates/aim-app/    Windows app: interface (src/ui), overlay, tray, installer
 crates/aim-cli/    command-line tool over the core
 docs/              providers, building, privacy
 ```
@@ -179,5 +179,5 @@ TokenPulse is released under the [MIT License](LICENSE).
 
 Copyright © 2026 Prajwal Patil.
 
-The interface is built with [Slint](https://slint.dev), used under its royalty-free
-license.
+The dashboard is drawn with [GPUI](https://gpui.rs) by Zed Industries, used
+under the Apache License 2.0.

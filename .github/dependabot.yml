@@ -13,12 +13,12 @@ updates:
     groups:
       # These have to change together, and are merged by hand: the tests do not
       # look at the windows.
-      slint:
-        patterns: ["slint", "slint-*"]
+      gpui:
+        patterns: ["gpui", "gpui_*"]
       # Larger updates come one by one, so one that fails does not hold up the rest.
       patches:
         patterns: ["*"]
-        exclude-patterns: ["slint", "slint-*"]
+        exclude-patterns: ["gpui", "gpui_*"]
         update-types: [patch]
 
   - package-ecosystem: github-actions

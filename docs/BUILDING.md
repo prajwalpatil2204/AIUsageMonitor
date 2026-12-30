@@ -10,7 +10,7 @@ cargo run -p tokenpulse              # debug build with a console
 cargo build --release -p tokenpulse  # target/release/tokenpulse.exe
 ```
 
-The interface is compiled from `crates/aim-app/ui/*.slint` by `build.rs`.
+`--page models` or `--page settings/3` opens the dashboard at that page.
 
 To try a build without touching your own data, point it at another folder. Only
 one copy of the app runs at a time, so close the installed one first:

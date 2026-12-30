@@ -11,11 +11,11 @@ permissions:
 
 jobs:
   auto-merge:
-    # Slint draws every window, and no test looks at them: check those by hand.
+    # GPUI draws the dashboard, and no test looks at it: check that by hand.
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]'
       && github.repository == 'prajwalpatil2204/TokenPulse'
-      && !contains(github.head_ref, 'slint')
+      && !contains(github.head_ref, 'gpui')
     runs-on: ubuntu-latest
     steps:
       - run: gh pr merge --auto --merge "$PR_URL"
