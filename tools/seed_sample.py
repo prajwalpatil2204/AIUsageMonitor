@@ -98,6 +98,26 @@ for (tool, sid), s in sessions.items():
                (f"{tool}|{sid}", sid, tool, "anthropic" if tool == "claude-code" else "openai-codex",
                 s["project"], None, iso(s["first"]), iso(s["last"]),
                 json.dumps(sorted(s["models"])), iso(now), iso(now)))
+
+# (provider, tool, label, type, minutes, used percent now, hours until the reset, plan)
+limits = [
+    ("anthropic", "claude-code", "5-hour limit", "five-hour", 300, 62.0, 2.6, "Max"),
+    ("anthropic", "claude-code", "Weekly \u00b7 all models", "weekly", 10080, 38.0, 91.0, "Max"),
+    ("openai-codex", "codex-cli", "5-hour limit", "five-hour", 300, 24.0, 3.4, "Plus"),
+    ("openai-codex", "codex-cli", "Weekly limit", "weekly", 10080, 81.0, 40.0, "Plus"),
+]
+for pid, tool, label, kind, minutes, used, left, plan in limits:
+    window = f"{pid}|{tool}|{kind}"
+    resets = now + timedelta(hours=left)
+    db.execute("INSERT INTO quota_windows (id, provider_id, tool_id, label, window_type, window_minutes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+               (window, pid, tool, label, kind, minutes, iso(now), iso(now)))
+    # Readings since the window began, so that there is a history and an estimate.
+    age = minutes / 60 - left
+    for step in range(13):
+        at = now - timedelta(hours=age * (1 - step / 12))
+        percent = round(used * step / 12, 1)
+        db.execute("INSERT INTO quota_snapshots (window_id, provider_id, used_percent, remaining_percent, resets_at, observed_at, collected_at, source, availability, freshness, plan, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (window, pid, percent, 100 - percent, iso(resets), iso(at), iso(at), "provider-reported", "available", "fresh", plan, None))
 db.commit()
 db.close()
 print(f"seeded {len(records)} requests in {len(sessions)} sessions at {db_path}")

@@ -68,7 +68,7 @@ fn main() {
         }
     }));
 
-    if !win::claim_single_instance(ui::request_show) {
+    if !win::claim_single_instance(env.var("AIM_DATA_DIR"), ui::request_show) {
         return;
     }
     startup_log(concat!("starting ", env!("CARGO_PKG_VERSION")));

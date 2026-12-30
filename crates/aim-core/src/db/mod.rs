@@ -79,7 +79,7 @@ impl Database {
              PRAGMA synchronous=NORMAL;
              PRAGMA temp_store=MEMORY;
              PRAGMA busy_timeout=5000;
-             PRAGMA cache_size=-8000;",
+             PRAGMA cache_size=-2000;",
         )?;
         Ok(())
     }
