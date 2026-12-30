@@ -4,6 +4,7 @@
 use aim_core::settings::{Material, MonitorPreference, OverlayAnchor, OverlaySettings, OverlayShortcut};
 use gpui::{Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -189,22 +190,30 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
 // Single instance
 // ---------------------------------------------------------------------------
 
-const INSTANCE_MUTEX: PCWSTR = w!("Local\\TokenPulse.Instance");
-const SHOW_EVENT: PCWSTR = w!("Local\\TokenPulse.Show");
-
 /// Returns false when the app already runs; that instance is asked to show its
 /// window. Otherwise `on_show` is called whenever a later start asks for it.
-pub fn claim_single_instance(on_show: fn()) -> bool {
+/// A copy with its own data folder does not count as the same app.
+pub fn claim_single_instance(own_data: Option<&str>, on_show: fn()) -> bool {
+    let copy = own_data.map_or(0, |folder| {
+        let mut hasher = DefaultHasher::new();
+        folder.to_lowercase().hash(&mut hasher);
+        hasher.finish()
+    });
+    let name = |what: &str| match own_data {
+        None => HSTRING::from(format!(r"Local\TokenPulse.{what}")),
+        Some(_) => HSTRING::from(format!(r"Local\TokenPulse.{what}.{copy:x}")),
+    };
+    let (instance, show) = (name("Instance"), name("Show"));
     unsafe {
         // The handle is kept for the lifetime of the process.
-        let _mutex = CreateMutexW(None, false, INSTANCE_MUTEX);
+        let _mutex = CreateMutexW(None, false, &instance);
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, SHOW_EVENT) {
+            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &show) {
                 let _ = SetEvent(event);
             }
             return false;
         }
-        let Ok(event) = CreateEventW(None, false, false, SHOW_EVENT) else { return true };
+        let Ok(event) = CreateEventW(None, false, false, &show) else { return true };
         let event = event.0 as usize;
         std::thread::spawn(move || loop {
             WaitForSingleObject(HANDLE(event as *mut _), INFINITE);
