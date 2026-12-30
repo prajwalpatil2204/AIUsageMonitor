@@ -49,7 +49,7 @@ pub fn icon(symbol: impl Into<SharedString>, size: f32) -> Div {
 }
 
 pub fn card(t: &Theme) -> Div {
-    column(12.).min_w_0().p(u(16.)).rounded(u(8.)).border_1().border_color(t.line).bg(t.raised)
+    column(12.).min_w_0().p(u(16.)).rounded(u(8.)).bg(t.raised)
 }
 
 /// Title of a card, with an explanation if there is one.
@@ -743,28 +743,30 @@ impl RenderOnce for Scrollbar {
 // ---------------------------------------------------------------------------
 
 pub fn tile(t: &Theme, tile: &Tile) -> Stateful<Div> {
-    card(t)
+    div()
         .id(SharedString::from(format!("tile {}", tile.label)))
         .role(Role::Group)
         .aria_label(format!("{}: {}. {}", tile.label, tile.value, tile.hint))
-        .gap(u(3.))
-        .py(u(13.))
+        .flex()
+        .flex_col()
+        .gap(u(2.))
+        .min_w_0()
         .child(
-            line(8.)
+            line(6.)
                 .justify_between()
-                .child(div().min_w_0().truncate().text_size(u(12.)).text_color(t.muted).child(tile.label.clone()))
-                .when(!tile.icon.is_empty(), |d| d.child(icon(tile.icon.clone(), 13.).text_color(t.subtle))),
+                .child(div().min_w_0().truncate().text_size(u(12.)).text_color(t.subtle).child(tile.label.clone()))
+                .when(!tile.icon.is_empty(), |d| d.child(icon(tile.icon.clone(), 12.).text_color(t.subtle))),
         )
         .child(
             div()
                 .truncate()
-                .text_size(u(22.))
-                .line_height(u(30.))
+                .text_size(u(16.))
+                .line_height(u(22.))
                 .font_weight(STRONG)
                 .text_color(t.ink_of(tile.tone))
                 .child(tile.value.clone()),
         )
-        .when(!tile.hint.is_empty(), |d| d.child(small(t, tile.hint.clone())))
+        .when(!tile.hint.is_empty(), |d| d.child(div().text_size(u(11.)).line_height(u(15.)).text_color(t.subtle).truncate().child(tile.hint.clone())))
 }
 
 /// Cards of the same width, `columns` next to each other.
@@ -772,10 +774,22 @@ pub fn grid(columns: usize, children: impl IntoIterator<Item = impl IntoElement>
     div().grid().grid_cols(columns.max(1) as u16).gap(u(12.)).children(children)
 }
 
+/// The figures of a page, in one strip with hairline dividers.
 pub fn tiles(t: &Theme, columns: usize, list: &[Tile]) -> Div {
     // A last row with few tiles would leave a hole.
-    let columns = if list.len() < columns { list.len() } else { columns };
-    grid(columns, list.iter().map(|one| tile(t, one)))
+    let columns = columns.max(1).min(list.len().max(1));
+    let rows = list.chunks(columns).enumerate().map(|(r, row)| {
+        beside(0.)
+            .when(r > 0, |d| d.border_t_1().border_color(t.line))
+            .children(row.iter().enumerate().map(|(i, one)| {
+                share(1.)
+                    .px(u(14.))
+                    .py(u(10.))
+                    .when(i > 0, |d| d.border_l_1().border_color(t.line))
+                    .child(tile(t, one))
+            }))
+    });
+    column(0.).rounded(u(8.)).border_1().border_color(t.line).bg(t.content).overflow_hidden().children(rows)
 }
 
 pub fn facts(t: &Theme, facts: &[Fact]) -> Div {

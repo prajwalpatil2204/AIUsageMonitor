@@ -1147,15 +1147,13 @@ fn logo() -> Arc<Image> {
 
 impl Ui {
     fn menu(&self, t: &Theme, wide: bool) -> Div {
-        let status = if self.collecting() { "Collecting data…" } else { self.sync_text.as_str() };
         let brand = line(10.)
             .px(u(8.))
             .pb(u(12.))
             .child(img(logo()).flex_none().size(u(26.)))
             .when(wide, |d| {
                 let name = div().text_size(u(14.)).line_height(u(18.)).font_weight(STRONG).child(aim_core::APP_NAME);
-                let status = small(t, status.to_string()).text_size(u(11.)).line_height(u(15.)).truncate();
-                d.child(column(0.).flex_1().min_w_0().child(name).child(status))
+                d.child(column(0.).flex_1().min_w_0().child(name))
             });
         let current = if self.view.page == Page::Provider { Page::Providers } else { self.view.page };
         let entries = MENU_ITEMS.iter().flat_map(|(page, title, symbol)| {
