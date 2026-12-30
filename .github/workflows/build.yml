@@ -89,6 +89,17 @@ jobs:
           & $makensis @nsisArgs
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
+      - name: Upgrade, start and uninstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern 'TokenPulse_*_x64-setup.exe' --dir released
+          if ($LASTEXITCODE -ne 0) { throw "the released version was not downloaded" }
+          $new = (Get-ChildItem release/TokenPulse_*_x64-setup.exe)[0]
+          $version = $new.Name.Split('_')[1]
+          ./tools/test-installer.ps1 -Released (Get-ChildItem released)[0].FullName -New $new.FullName -Version $version
+
       - name: Upload exe
         uses: actions/upload-artifact@v7
         with:

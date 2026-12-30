@@ -30,7 +30,7 @@ Gemini CLI, Antigravity, Cline and more. See [Supported tools](#supported-tools)
 - **Tray:** open the dashboard, toggle the overlay and rings, refresh, start with
   Windows, or quit.
 
-The app is native and has no browser engine. Measured on one PC, it uses 7 to
+The app is native and has no browser engine. Measured on one PC, it uses 6 to
 12 MB of memory in the tray. The dashboard is drawn by the graphics card and adds
 about 55 MB, and as much graphics memory, while it is open.
 
