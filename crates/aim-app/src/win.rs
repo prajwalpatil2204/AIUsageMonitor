@@ -1,8 +1,8 @@
 //! Everything that talks to Windows directly: window styles, notifications,
 //! autostart, single instance, theme and file dialogs.
 
-use aim_core::settings::{MonitorPreference, OverlayAnchor, OverlaySettings, OverlayShortcut};
-use gpui::Window;
+use aim_core::settings::{Material, MonitorPreference, OverlayAnchor, OverlaySettings, OverlayShortcut};
+use gpui::{Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -12,7 +12,11 @@ use windows::Data::Xml::Dom::XmlDocument;
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Wdk::System::SystemServices::RtlGetVersion;
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
@@ -25,6 +29,7 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
     RRF_RT_REG_SZ,
 };
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, GetCurrentThreadId, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE,
@@ -348,6 +353,69 @@ pub fn set_dark_title_bar(handle: isize, dark: bool) {
     let value = BOOL::from(dark);
     let hwnd = HWND(handle as *mut _);
     let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const value).cast(), 4) };
+}
+
+/// Windows 11 22H2, the first one that draws all materials itself.
+const BUILD_WITH_BACKDROPS: u32 = 22621;
+/// Windows 10 1809, the first one where GPUI can blur what is behind a window.
+const BUILD_WITH_BLUR: u32 = 17763;
+
+fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut version =
+            OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        let _ = unsafe { RtlGetVersion(&mut version) };
+        version.dwBuildNumber
+    })
+}
+
+/// Whether this version of Windows has the material.
+pub fn has_material(material: Material) -> bool {
+    match material {
+        Material::Opaque => true,
+        Material::Acrylic => windows_build() >= BUILD_WITH_BLUR,
+        Material::Mica | Material::MicaAlt => windows_build() >= BUILD_WITH_BACKDROPS,
+    }
+}
+
+/// "Transparency effects" in the settings of Windows.
+pub fn transparency_is_on() -> bool {
+    read_number(THEME_KEY, w!("EnableTransparency")) != Some(0)
+}
+
+/// How much of the own color lies over the material, so that text on it can be
+/// read. Windows 11 colors its materials itself, Windows 10 only blurs.
+pub fn tint_over(material: Material) -> f32 {
+    match material {
+        Material::Opaque => 1.0,
+        Material::Acrylic if windows_build() < BUILD_WITH_BACKDROPS => 0.9,
+        Material::Acrylic => 0.3,
+        Material::Mica | Material::MicaAlt => 0.0,
+    }
+}
+
+/// The dashboard must leave its background free for the material to be seen.
+pub fn set_material(window: &Window, material: Material) {
+    use WindowBackgroundAppearance as Back;
+    let modern = windows_build() >= BUILD_WITH_BACKDROPS;
+    window.set_background_appearance(match material {
+        Material::Opaque => Back::Opaque,
+        Material::Acrylic if !modern => Back::Blurred,
+        // GPUI has no acrylic of Windows 11: it is set below, in place of Mica.
+        Material::Acrylic | Material::Mica => Back::MicaBackdrop,
+        Material::MicaAlt => Back::MicaAltBackdrop,
+    });
+    if let (true, Some(handle)) = (modern, handle_of(window)) {
+        let kind = match material {
+            Material::Opaque => DWMSBT_NONE,
+            Material::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            Material::Mica => DWMSBT_MAINWINDOW,
+            Material::MicaAlt => DWMSBT_TABBEDWINDOW,
+        };
+        let hwnd = HWND(handle as *mut _);
+        let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), 4) };
+    }
 }
 
 unsafe fn info_of(monitor: HMONITOR) -> Option<(MONITORINFO, f64)> {

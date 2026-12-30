@@ -25,7 +25,7 @@ use aim_core::db::repo::queries::{AlertConfigRow, NotificationRow, SessionRow, U
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
 use aim_core::quota::QuotaOverview;
-use aim_core::settings::AppSettings;
+use aim_core::settings::{AppSettings, Material};
 use aim_core::types::{AlertKind, Theme as ThemeSetting};
 use aim_core::usage::{DashboardSummary, ModelDirectoryEntry, OpenCodeOverview, SessionDetail};
 use chrono::Utc;
@@ -324,7 +324,7 @@ impl Ui {
     }
 
     fn start(&mut self, autostarted: bool, page: Option<(Page, usize)>, cx: &mut Context<Self>) {
-        cx.set_global(Theme::new(self.is_dark()));
+        cx.set_global(self.theme());
         self.show_tray(cx);
         self.reload_overlay();
         cx.spawn(async move |this, cx| loop {
@@ -373,6 +373,12 @@ impl Ui {
         });
     }
 
+    fn theme(&self) -> Theme {
+        let wanted = self.settings.material;
+        let shown = if win::has_material(wanted) && win::transparency_is_on() { wanted } else { Material::Opaque };
+        Theme::new(self.is_dark()).on(shown, win::tint_over(shown))
+    }
+
     fn is_dark(&self) -> bool {
         match self.settings.theme {
             ThemeSetting::Dark => true,
@@ -399,9 +405,15 @@ impl Ui {
     }
 
     fn apply_theme(&mut self, cx: &mut Context<Self>) {
-        let theme = Theme::new(self.is_dark());
-        if Theme::of(cx) != theme {
+        let theme = self.theme();
+        let before = Theme::of(cx);
+        if before != theme {
             cx.set_global(theme);
+            if let Some(window) = self.window.filter(|_| before.material != theme.material) {
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, _| win::set_material(window, theme.material));
+                });
+            }
             cx.refresh_windows();
             self.show_overlay(false, cx);
         }
@@ -1112,6 +1124,7 @@ async fn open_window(ui: Entity<Ui>, cx: &mut AsyncApp) -> gpui::Result<(AnyWind
                 with_ui(cx, |ui, cx| ui.on_closed(cx));
                 true
             });
+            win::set_material(window, Theme::of(cx).material);
             let focus = ui.read(cx).focus.clone();
             window.focus(&focus, cx);
             ui
@@ -1274,7 +1287,6 @@ impl Ui {
             .flex_none()
             .h(u(36.))
             .w_full()
-            .bg(t.base)
             .window_control_area(WindowControlArea::Drag)
             .child(
                 line(8.)
@@ -1336,7 +1348,7 @@ impl Render for Ui {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.base)
+            .bg(t.window)
             .font_family(text_font())
             .font_weight(gpui::FontWeight::NORMAL)
             .text_size(u(13.))
@@ -1365,7 +1377,7 @@ impl Render for Ui {
                                     .flex_1()
                                     .min_h_0()
                                     .rounded(u(8.))
-                                    .bg(t.content)
+                                    .bg(t.page)
                                     .overflow_hidden()
                                     .child(self.header(t))
                                     .when(has_messages, |d| d.child(messages))

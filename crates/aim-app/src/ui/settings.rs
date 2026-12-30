@@ -5,10 +5,11 @@ use super::types::*;
 use super::views::{self, fact, Pages};
 use crate::backend::{Diagnostics, ProviderInfo};
 use crate::format as f;
+use crate::win;
 use aim_core::db::repo::queries::{AlertConfigRow, SyncHistoryRow};
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
-use aim_core::settings::{AppSettings, MonitorPreference, OverlayAnchor, OverlayShortcut, TaskbarPosition};
+use aim_core::settings::{AppSettings, Material, MonitorPreference, OverlayAnchor, OverlayShortcut, TaskbarPosition};
 use aim_core::types::{AlertKind, Theme};
 
 pub const SECTIONS: [&str; 7] =
@@ -19,6 +20,13 @@ pub const ABOUT: usize = 6;
 
 const THEMES: [(Theme, &str); 3] =
     [(Theme::System, "Same as Windows"), (Theme::Light, "Light"), (Theme::Dark, "Dark")];
+/// Those that need a newer Windows come last.
+const MATERIALS: [(Material, &str); 4] = [
+    (Material::Opaque, "Opaque"),
+    (Material::Acrylic, "Acrylic"),
+    (Material::Mica, "Mica"),
+    (Material::MicaAlt, "Mica Alt"),
+];
 const ANCHORS: [(OverlayAnchor, &str); 3] = [
     (OverlayAnchor::BottomRight, "Bottom right, near the clock"),
     (OverlayAnchor::BottomLeft, "Bottom left"),
@@ -142,6 +150,17 @@ pub fn section(index: usize, s: &AppSettings, status: &MonitorStatus, extra: &Ex
 
 type Columns = (Vec<SettingCard>, Vec<SettingCard>);
 
+/// Offers what this version of Windows has.
+fn material(current: Material) -> SettingRow {
+    let count = MATERIALS.iter().take_while(|m| win::has_material(m.0)).count();
+    let description = if win::transparency_is_on() {
+        "What is behind the menu and the title bar."
+    } else {
+        "Opaque for now, because transparency effects are off in Windows."
+    };
+    SettingRow { description: description.into(), ..choice("material", "Theme style", &MATERIALS[..count], current) }
+}
+
 fn general(s: &AppSettings, extra: &Extra) -> Columns {
     let monitoring = card(
         "Monitoring",
@@ -160,6 +179,7 @@ fn general(s: &AppSettings, extra: &Extra) -> Columns {
             toggle("start-minimized", "Start in the tray", "The dashboard stays closed until you open it.", s.start_minimized),
             toggle("close-to-tray", "Keep running when the window is closed", "Exit from the tray menu.", s.close_to_tray),
             choice("theme", "Theme", &THEMES, s.theme),
+            material(s.material),
         ],
     );
     let updates = card(
@@ -397,6 +417,7 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
         ("start-minimized", On(on)) => s.start_minimized = *on,
         ("close-to-tray", On(on)) => s.close_to_tray = *on,
         ("theme", Choice(i)) => s.theme = THEMES[*i].0,
+        ("material", Choice(i)) => s.material = MATERIALS[*i].0,
         ("overlay", On(on)) => s.overlay.enabled = *on,
         ("shortcut", Choice(i)) => s.overlay.shortcut = SHORTCUTS[*i].0,
         ("compact", On(on)) => s.overlay.compact = *on,
