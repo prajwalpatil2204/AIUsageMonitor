@@ -815,9 +815,10 @@ impl Ui {
             }
         });
         let every = f::countdown(status.refresh_interval_secs as i64);
-        let (active, every) = (status.providers_active, every.trim_end_matches(" 0m").to_string());
+        let active = views::plural(status.providers_active as i64, "provider");
+        let every = every.trim_end_matches(" 0m");
         let last = status.last_run_at.as_ref().map(|at| format!("Last collected {}", f::relative(Some(at), ctx.now)));
-        self.monitor_text = format!("{active} providers active, checked every {every}");
+        self.monitor_text = format!("{active} active, checked every {every}");
         self.sync_text = last.unwrap_or_else(|| "Waiting for the first collection".into());
     }
 

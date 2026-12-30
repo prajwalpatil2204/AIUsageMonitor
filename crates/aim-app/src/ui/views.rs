@@ -536,7 +536,7 @@ fn model_item(m: &ModelUsageRow, ctx: Context) -> Item {
         title: m.display_name.as_str().into(),
         sub: format!("{} · {}", m.provider_id, m.model_id),
         value: f::tokens(m.total_tokens).into(),
-        value_sub: format!("{} requests · {}", f::number(m.requests), model_cost(m, ctx).text),
+        value_sub: format!("{} · {}", plural(m.requests, "request"), model_cost(m, ctx).text),
     }
 }
 
@@ -554,7 +554,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         .collect();
     let others = providers.len() - in_use.len();
     let cost = totals_cost(&s.last_7_days, ctx);
-    let requests = |t: &UsageTotals| format!("{} requests", f::number(t.requests));
+    let requests = |t: &UsageTotals| plural(t.requests, "request");
     // Integrations that were never set up are not problems.
     let attention: Vec<String> = providers
         .iter()
@@ -587,7 +587,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
         providers: collect(&s.providers_7d, |p| Item {
             key: p.provider_id.as_str().into(),
             title: p.display_name.as_str().into(),
-            sub: format!("{} · {} requests", plural(p.model_count, "model"), f::number(p.requests)),
+            sub: format!("{} · {}", plural(p.model_count, "model"), plural(p.requests, "request")),
             value: f::tokens(p.total_tokens).into(),
             value_sub: provider_cost(p, ctx).text.into(),
         }),
@@ -606,7 +606,7 @@ pub fn dashboard(s: &DashboardSummary, q: &QuotaOverview, providers: &[ProviderI
     }
 }
 
-fn plural(n: i64, word: &str) -> String {
+pub(super) fn plural(n: i64, word: &str) -> String {
     format!("{} {word}{}", f::number(n), if n == 1 { "" } else { "s" })
 }
 
@@ -675,8 +675,8 @@ pub fn provider(d: &ProviderDetail, snippet: &str, ctx: Context) -> ProviderView
             sub: c.note.as_str().into(),
             value: f::tokens(c.total_tokens).into(),
             value_sub: format!(
-                "{} requests · {}",
-                f::number(c.requests),
+                "{} · {}",
+                plural(c.requests, "request"),
                 f::cost(c.reported_cost_usd, c.estimated_cost_usd, c.requests, c.unpriced_requests, ctx.estimates).text
             )
             .into(),

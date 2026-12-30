@@ -94,7 +94,7 @@ fn last_week(db: &Database, now: DateTime<Local>) -> Result<Option<PendingNotifi
     if used.total_tokens == 0 {
         return Ok(None);
     }
-    let mut body = format!("{} requests.", used.requests);
+    let mut body = format!("{} request{}.", used.requests, if used.requests == 1 { "" } else { "s" });
     if let Some(model) = queries::usage_by_model(db, &week)?.first() {
         let share = model.total_tokens as f64 / used.total_tokens as f64 * 100.0;
         body.push_str(&format!(" Most used: {} ({share:.0}%).", model.display_name));
