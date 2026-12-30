@@ -178,6 +178,7 @@ struct ViewState {
     analytics_provider: Option<String>,
     session_tool: Option<String>,
     session: Option<String>,
+    model: Option<String>,
     section: usize,
     pages: Pages,
     snippet: String,
@@ -202,6 +203,7 @@ impl Default for ViewState {
             analytics_provider: None,
             session_tool: None,
             session: None,
+            model: None,
             section: 0,
             pages: Pages::new(),
             snippet: String::new(),
@@ -717,6 +719,7 @@ impl Ui {
     fn on_row_clicked(&mut self, table: &str, key: &str, cx: &mut Context<Self>) {
         match table {
             "oc-providers" => self.open_provider(key, cx),
+            "models" => self.choose(cx, |v| v.model = Some(key.into())),
             "sessions" => {
                 self.choose(cx, |v| v.session = Some(key.into()));
                 // The details are above the list.
@@ -776,7 +779,7 @@ impl Ui {
                 view.model_providers = list.iter().map(|m| m.provider_id.clone()).collect();
                 view.model_providers.sort();
                 view.model_providers.dedup();
-                PageView::Models(views::models(&filter_models(list, view), &view.pages, ctx))
+                PageView::Models(views::models(&filter_models(list, view), &view.pages, ctx, view.model.as_deref()))
             }
             PageData::Analytics(a, providers) => {
                 view.analytics_providers =
@@ -1135,11 +1138,9 @@ const MENU_ITEMS: [(Page, &str, &str); 8] = [
 /// A Windows caption button. Windows does the clicking, so the area is marked, not handled,
 /// which keeps snap layouts and the close-to-tray check working.
 fn caption(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &Theme) -> Stateful<Div> {
-    let (hover, ink): (Hsla, Hsla) = if matches!(area, WindowControlArea::Close) {
-        (gpui::rgb(0xc42b1c).into(), gpui::rgb(0xffffff).into())
-    } else {
-        (t.hover(), t.ink)
-    };
+    let close = matches!(area, WindowControlArea::Close);
+    let hover: Hsla = if close { gpui::rgb(0xc42b1c).into() } else { t.hover() };
+    let hover_ink: Hsla = if close { gpui::rgb(0xffffff).into() } else { t.ink };
     div()
         .id(id)
         .window_control_area(area)
@@ -1148,8 +1149,8 @@ fn caption(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &
         .justify_center()
         .w(u(46.))
         .h_full()
-        .text_color(ink)
-        .hover(move |s| s.bg(hover).text_color(ink))
+        .text_color(t.ink)
+        .hover(move |s| s.bg(hover).text_color(hover_ink))
         .child(icon(symbol, 10.))
 }
 

@@ -843,7 +843,29 @@ fn session_table(id: &str, sessions: &[SessionRow], page: usize, selected: Optio
     })
 }
 
-pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context) -> ModelsView {
+/// Identifies a model in the table; the same model name can come from two providers.
+fn model_key(m: &ModelDirectoryEntry) -> String {
+    format!("{}|{}", m.provider_id, m.model_id)
+}
+
+fn model_facts(m: &ModelDirectoryEntry, ctx: Context) -> Vec<Fact> {
+    let cost = f::cost(m.reported_cost_usd, m.estimated_cost_usd, m.requests, m.unpriced_requests, ctx.estimates);
+    let fact = |label: &str, value: String| Fact { label: label.into(), value: value.into(), tone: Tone::Neutral };
+    vec![
+        fact("Provider", m.provider_display_name.clone()),
+        fact("Used from", m.tools.iter().map(|t| f::tool_name(t)).collect::<Vec<_>>().join(", ")),
+        fact("Requests", f::number(m.requests)),
+        fact("Tokens", f::tokens(m.total_tokens)),
+        fact(
+            "Input, output, cache",
+            split(m.input_tokens, m.output_tokens, m.cache_read_tokens + m.cache_write_tokens),
+        ),
+        fact("Cost", cost.text),
+        fact("Last used", f::local_date_time(m.last_seen_at.as_deref())),
+    ]
+}
+
+pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context, selected: Option<&str>) -> ModelsView {
     let sum = |pick: fn(&ModelDirectoryEntry) -> i64| shown.iter().map(|m| pick(m)).sum::<i64>();
     let requests = sum(|m| m.requests);
     let cost = f::cost(
@@ -863,6 +885,31 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context) -> Mo
         ("Cost", true, 0.95),
         ("Last used", true, 1.6),
     ];
+    let mut list = table("models", &spec, shown, page(pages, "models"), TALL, |m| {
+        let cost = f::cost(m.reported_cost_usd, m.estimated_cost_usd, m.requests, m.unpriced_requests, ctx.estimates);
+        row(
+            model_key(m),
+            vec![
+                titled(&m.display_name, &m.model_id),
+                titled(&m.provider_display_name, &m.provider_id),
+                muted(m.tools.iter().map(|t| f::tool_name(t)).collect::<Vec<_>>().join(", ")),
+                text(f::number(m.requests)),
+                text(f::tokens(m.total_tokens)),
+                muted(split(m.input_tokens, m.output_tokens, m.cache_read_tokens + m.cache_write_tokens)),
+                text(cost.text),
+                muted(f::local_date_time(m.last_seen_at.as_deref())),
+            ],
+        )
+    });
+    list.clickable = true;
+    for r in list.rows.iter_mut() {
+        r.selected = selected == Some(r.key.as_str());
+    }
+    let chosen = selected.and_then(|key| shown.iter().copied().find(|m| model_key(m) == key));
+    let (has_detail, detail_title, detail_sub, detail_facts) = match chosen {
+        Some(m) => (true, m.display_name.clone(), m.model_id.clone(), model_facts(m, ctx)),
+        None => (false, String::new(), String::new(), Vec::new()),
+    };
     ModelsView {
         tiles: vec![
             tile("Models", f::number(shown.len() as i64), ""),
@@ -870,24 +917,12 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context) -> Mo
             tile("Requests", f::number(requests), ""),
             tile("Cost", cost.text, cost.hint.unwrap_or("Estimated where nothing is reported".into())),
         ],
-        table: table("models", &spec, shown, page(pages, "models"), TALL, |m| {
-            let cost =
-                f::cost(m.reported_cost_usd, m.estimated_cost_usd, m.requests, m.unpriced_requests, ctx.estimates);
-            row(
-                m.model_id.as_str(),
-                vec![
-                    titled(&m.display_name, &m.model_id),
-                    titled(&m.provider_display_name, &m.provider_id),
-                    muted(m.tools.iter().map(|t| f::tool_name(t)).collect::<Vec<_>>().join(", ")),
-                    text(f::number(m.requests)),
-                    text(f::tokens(m.total_tokens)),
-                    muted(split(m.input_tokens, m.output_tokens, m.cache_read_tokens + m.cache_write_tokens)),
-                    text(cost.text),
-                    muted(f::local_date_time(m.last_seen_at.as_deref())),
-                ],
-            )
-        }),
+        table: list,
         bars: bars(shown.iter().map(|m| (m.display_name.as_str(), m.total_tokens))),
+        has_detail,
+        detail_title,
+        detail_sub,
+        detail_facts,
     }
 }
 

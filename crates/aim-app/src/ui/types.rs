@@ -316,6 +316,11 @@ pub struct ModelsView {
     pub tiles: Vec<Tile>,
     pub table: Table,
     pub bars: Vec<Bar>,
+    /// The model chosen in the table, shown beside it.
+    pub has_detail: bool,
+    pub detail_title: String,
+    pub detail_sub: String,
+    pub detail_facts: Vec<Fact>,
 }
 
 #[derive(Debug, Clone, Default)]
