@@ -1213,7 +1213,7 @@ impl Ui {
             .py(u(14.))
             .child(column(2.).id("menu").role(Role::TabList).children(entries))
             .child(div().flex_1())
-            .child(div().flex().flex_col().px(u(if wide { 4. } else { 2. })).child(overlay))
+            .child(div().flex().flex_col().child(overlay))
     }
 
     /// The line at the bottom of the window: what is monitored, and the last collection.
