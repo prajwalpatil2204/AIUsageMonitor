@@ -876,14 +876,14 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context, selec
         ctx.estimates,
     );
     let spec = [
-        ("Model", false, 2.0),
-        ("Provider", false, 1.6),
-        ("Used from", false, 1.6),
-        ("Requests", true, 0.9),
+        ("Model", false, 2.2),
+        ("Provider", false, 1.5),
+        ("Used from", false, 1.4),
+        ("Requests", true, 1.1),
         ("Tokens", true, 0.9),
-        ("In / out / cache", true, 2.0),
-        ("Cost", true, 0.9),
-        ("Last used", true, 1.9),
+        ("In / out / cache", true, 1.7),
+        ("Cost", true, 1.1),
+        ("Last used", true, 1.7),
     ];
     let mut list = table("models", &spec, shown, page(pages, "models"), TALL, |m| {
         let cost = f::cost(m.reported_cost_usd, m.estimated_cost_usd, m.requests, m.unpriced_requests, ctx.estimates);
