@@ -26,6 +26,8 @@ const PRICE_FIELDS: [(&str, &str, f32); 6] = [
 
 /// Space between cards.
 const GAP: f32 = 12.;
+/// Width from which a page puts its side panel beside its main content.
+const WIDE_ROOM: f32 = 880.;
 
 /// What a click does.
 fn act(action: impl Fn(&mut Ui, &mut Context<Ui>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -190,9 +192,9 @@ pub fn content(ui: &Ui, t: &Theme, room: f32) -> AnyElement {
         ),
         Some(PageView::Provider(v)) => provider(page, ui, t, v, room),
         Some(PageView::OpenCode(v)) => opencode(page, ui, t, v, room),
-        Some(PageView::Models(v)) => models(page, ui, t, v),
+        Some(PageView::Models(v)) => models(page, ui, t, v, room),
         Some(PageView::Analytics(v)) => analytics(page, t, v),
-        Some(PageView::Sessions(v)) => sessions(page, t, v),
+        Some(PageView::Sessions(v)) => sessions(page, t, v, room),
         Some(PageView::Alerts(v)) => alerts(page, ui, t, v),
         Some(PageView::Settings(v)) => settings_page(page, ui, t, v, room),
     };
@@ -340,6 +342,14 @@ fn provider(page: Div, ui: &Ui, t: &Theme, v: &ProviderView, room: f32) -> Div {
     let connection = panel(t, "Connection", "").child(facts(t, &v.facts));
     let files = panel(t, "Files read", "They are never changed.")
         .child(small(t, v.sources.clone()).text_color(t.muted));
+    let top = if room >= WIDE_ROOM {
+        beside(GAP)
+            .child(share(2.).child(limits))
+            .child(share(1.).child(column(GAP).child(connection).child(files)))
+            .into_any_element()
+    } else {
+        column(GAP).child(limits).child(connection).child(files).into_any_element()
+    };
     let usage = panel(t, "Token usage, 30 days", "")
         .child(plot(t, "usage", &v.usage, "No usage in the last 30 days", ""));
     let history = panel(t, "Limit history", "")
@@ -356,13 +366,12 @@ fn provider(page: Div, ui: &Ui, t: &Theme, v: &ProviderView, room: f32) -> Div {
     page.child(div().flex().child(back.on(t, act(|ui, cx| ui.go_to(Page::Providers, cx)))))
         .when(!v.banner.text.is_empty(), |d| d.child(banner(t, &v.banner, None)))
         .child(title)
-        .child(limits)
+        .child(top)
         .when(!measured.is_empty(), |d| {
             d.child(heading(t, "Measured on this computer", "Not a limit."))
                 .child(tiles(t, fitting(room, 230., 4), &measured))
         })
         .child(pair((2., 1.), usage, history))
-        .child(pair((1., 1.), connection, files))
         .child(models)
         .when(v.needs_secret || !v.fields.is_empty(), |d| d.child(configuration(ui, t, v)))
         .when(v.is_claude, |d| d.child(claude_snippet(t, &v.snippet)))
@@ -467,7 +476,7 @@ fn opencode(page: Div, ui: &Ui, t: &Theme, v: &OpenCodeView, room: f32) -> Div {
     }
 }
 
-fn models(page: Div, ui: &Ui, t: &Theme, v: &ModelsView) -> Div {
+fn models(page: Div, ui: &Ui, t: &Theme, v: &ModelsView, room: f32) -> Div {
     let view = &ui.view;
     let (names, index) =
         filter("All providers", view.model_providers.iter().map(|p| (p, p)), view.model_provider.as_ref());
@@ -493,9 +502,19 @@ fn models(page: Div, ui: &Ui, t: &Theme, v: &ModelsView) -> Div {
             d.child(table(t, &v.table))
         }
     });
-    page.child(tiles(t, 4, &v.tiles))
-        .child(list)
-        .when(!v.bars.is_empty(), |d| d.child(panel(t, "Tokens by model", "").child(bars(t, &v.bars))))
+    let shares = panel(t, "Tokens by model", "").map(|d| {
+        if v.bars.is_empty() {
+            d.child(empty(t, "No model usage yet", ""))
+        } else {
+            d.child(bars(t, &v.bars))
+        }
+    });
+    let page = page.child(tiles(t, 4, &v.tiles));
+    if room >= WIDE_ROOM {
+        page.child(pair((3., 1.), list, shares))
+    } else {
+        page.child(list).child(shares)
+    }
 }
 
 fn analytics(page: Div, t: &Theme, v: &AnalyticsView) -> Div {
@@ -524,7 +543,7 @@ fn analytics(page: Div, t: &Theme, v: &AnalyticsView) -> Div {
         })
 }
 
-fn sessions(page: Div, t: &Theme, v: &SessionsView) -> Div {
+fn sessions(page: Div, t: &Theme, v: &SessionsView, room: f32) -> Div {
     let list = panel(t, "Session history", "").map(|d| {
         if v.table.rows.is_empty() {
             d.child(empty(t, "No sessions recorded yet", "Sessions appear here once you have used one of your AI tools."))
@@ -539,7 +558,12 @@ fn sessions(page: Div, t: &Theme, v: &SessionsView) -> Div {
         panel_with(t, "Session details", &v.detail_id, close)
             .child(beside(32.).child(share(1.).child(facts(t, &v.detail_facts))).child(share(1.).child(models)))
     });
-    page.child(tiles(t, 4, &v.tiles)).children(details).child(list)
+    let page = page.child(tiles(t, 4, &v.tiles));
+    match details {
+        Some(details) if room >= WIDE_ROOM => page.child(pair((2., 1.), list, details)),
+        Some(details) => page.child(details).child(list),
+        None => page.child(list),
+    }
 }
 
 fn alerts(page: Div, ui: &Ui, t: &Theme, v: &AlertsView) -> Div {
