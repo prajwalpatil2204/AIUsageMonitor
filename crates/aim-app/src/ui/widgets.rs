@@ -75,7 +75,7 @@ pub fn heading(t: &Theme, title: impl Into<SharedString>, note: impl Into<Shared
 pub fn heading_with(t: &Theme, title: impl Into<SharedString>, note: impl Into<SharedString>, end: impl IntoElement) -> Div {
     div()
         .flex()
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(u(16.))
         .child(heading(t, title, note).flex_1())

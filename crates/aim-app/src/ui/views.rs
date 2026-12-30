@@ -876,14 +876,12 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context, selec
         ctx.estimates,
     );
     let spec = [
-        ("Model", false, 2.2),
-        ("Provider", false, 1.5),
-        ("Used from", false, 1.4),
-        ("Requests", true, 1.1),
-        ("Tokens", true, 0.9),
-        ("In / out / cache", true, 1.7),
-        ("Cost", true, 1.1),
-        ("Last used", true, 1.7),
+        ("Model", false, 2.4),
+        ("Provider", false, 1.6),
+        ("Requests", true, 1.0),
+        ("Tokens", true, 1.0),
+        ("Cost", true, 1.0),
+        ("Last used", true, 1.2),
     ];
     let mut list = table("models", &spec, shown, page(pages, "models"), TALL, |m| {
         let cost = f::cost(m.reported_cost_usd, m.estimated_cost_usd, m.requests, m.unpriced_requests, ctx.estimates);
@@ -892,12 +890,10 @@ pub fn models(shown: &[&ModelDirectoryEntry], pages: &Pages, ctx: Context, selec
             vec![
                 titled(&m.display_name, &m.model_id),
                 titled(&m.provider_display_name, &m.provider_id),
-                muted(m.tools.iter().map(|t| f::tool_name(t)).collect::<Vec<_>>().join(", ")),
                 text(f::number(m.requests)),
                 text(f::tokens(m.total_tokens)),
-                muted(split(m.input_tokens, m.output_tokens, m.cache_read_tokens + m.cache_write_tokens)),
                 text(cost.text),
-                muted(f::local_date_time(m.last_seen_at.as_deref())),
+                muted(f::relative(m.last_seen_at.as_deref(), ctx.now)),
             ],
         )
     });
