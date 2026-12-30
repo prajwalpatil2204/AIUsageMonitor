@@ -60,6 +60,37 @@ pub fn stacked(layers: &[Vec<f64>]) -> Plot {
     Plot { shapes, max }
 }
 
+/// One bar for each point, in a slot of its own, with the layers on top of each other.
+pub fn bars(layers: &[Vec<f64>]) -> Plot {
+    /// Part of a slot that its bar takes.
+    const WIDTH: f64 = 0.64;
+    let count = layers.first().map(Vec::len).unwrap_or(0);
+    let total = |i: usize| layers.iter().map(|l| l[i].max(0.0)).sum::<f64>();
+    let max = nice_max((0..count).map(total).fold(0.0, f64::max));
+    let mut base = vec![0.0; count];
+    let shapes = layers
+        .iter()
+        .map(|layer| {
+            let mut area = Vec::new();
+            for (i, value) in layer.iter().enumerate().filter(|(_, v)| **v > 0.0) {
+                let (bottom, top) = (1.0 - base[i] / max, 1.0 - (base[i] + value) / max);
+                let left = (i as f64 + (1.0 - WIDTH) / 2.0) / count as f64;
+                let right = left + WIDTH / count as f64;
+                area.extend([
+                    Step::Move((left, bottom)),
+                    Step::Line((left, top)),
+                    Step::Line((right, top)),
+                    Step::Line((right, bottom)),
+                    Step::Close,
+                ]);
+                base[i] += value;
+            }
+            Shape { line: Vec::new(), area }
+        })
+        .collect();
+    Plot { shapes, max }
+}
+
 /// Independent lines on one scale. `max` fixes the top, e.g. 100 for percent.
 pub fn lines(layers: &[Vec<f64>], max: Option<f64>) -> Plot {
     let max = max.unwrap_or_else(|| nice_max(layers.iter().flatten().copied().fold(0.0, f64::max)));
@@ -178,6 +209,17 @@ mod tests {
         assert_eq!(spots(&plot.shapes[0].line).last(), Some(&(1.0, 0.5)));
         assert_eq!(spots(&plot.shapes[1].line).last(), Some(&(1.0, 0.0)));
         assert_eq!(plot.shapes[1].area.last(), Some(&Step::Close));
+    }
+
+    #[test]
+    fn bars_stand_on_each_other() {
+        let plot = bars(&[vec![10.0, 0.0], vec![30.0, 20.0]]);
+        assert_eq!(plot.max, 40.0);
+        let corners = |shape: &Shape| spots(&shape.area).iter().map(|p| p.1).collect::<Vec<_>>();
+        // The first layer has nothing at the second point.
+        assert_eq!(corners(&plot.shapes[0]), [1.0, 0.75, 0.75, 1.0]);
+        assert_eq!(corners(&plot.shapes[1]), [0.75, 0.0, 0.0, 0.75, 1.0, 0.5, 0.5, 1.0]);
+        assert!(spots(&plot.shapes[1].area).iter().all(|p| (0.0..=1.0).contains(&p.0)));
     }
 
     #[test]

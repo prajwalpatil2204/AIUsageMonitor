@@ -211,26 +211,15 @@ pub fn content(ui: &Ui, t: &Theme, room: f32) -> AnyElement {
     page.into_any_element()
 }
 
-fn quota_cards(t: &Theme, blocks: &[QuotaBlock], room: f32) -> Div {
-    // Providers without a limit come last, so that the numbers stay together.
-    let (with, without): (Vec<_>, Vec<_>) = blocks.iter().partition(|block| !block.rows.is_empty());
-    let cards: Vec<AnyElement> = with.into_iter().chain(without).flat_map(|block| limits(t, block, true)).collect();
-    // Few cards share the whole width.
-    grid(limit_columns(room, cards.len()), cards)
-}
-
 fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
-    let head = (!v.blocks.is_empty()).then(|| heading_with(t, "Subscription limits", "", badge(t, &v.reported)));
     let limits = if v.blocks.is_empty() {
-        empty(t, "No limits yet. Choose Collect now", "Percentages are never estimated from token counts.")
-            .into_any_element()
+        named_card(t, "limits")
+            .child(empty(t, "No limits yet. Choose Collect now", "Percentages are never estimated from token counts."))
     } else {
-        quota_cards(t, &v.blocks, room).into_any_element()
+        panel_with(t, "Subscription limits", &v.advice, badge(t, &v.reported)).child(limit_rows(t, &v.blocks, room))
     };
-    let usage = panel(t, "Token usage, last 14 days", "")
-        .child(plot(t, "usage", &v.usage, "No usage in the last 14 days", ""));
-    let cost = panel(t, "Cost trend", "Estimates from list prices, and cost reported by providers.")
-        .child(costs(t, v.show_costs, &v.costs, "No cost data yet"));
+    let usage = panel(t, "Tokens per day", "").child(plot(t, "usage", &v.usage, "No usage in the last 14 days", ""));
+    let cost = panel(t, "Cost per day", "").child(costs(t, v.show_costs, &v.costs, "No cost data yet"));
     let models = panel(t, "Top models, 7 days", "").map(|d| {
         if v.models.is_empty() {
             d.child(empty(t, "No model usage yet", ""))
@@ -245,7 +234,8 @@ fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
             d.child(items(t, &v.providers, Some(open_provider)))
         }
     });
-    let connections = panel(t, "Connections", "What each tool delivers on this computer.")
+    let all = button("all", "All providers").small().on(t, act(|ui, cx| ui.go_to(Page::Providers, cx)));
+    let connections = panel_with(t, "Connections", &v.others, all)
         .when(!v.attention.is_empty(), |d| {
             d.child(banner(t, &Tag { text: v.attention.clone(), tone: Tone::Warn }, None))
         })
@@ -257,12 +247,11 @@ fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
             .child(empty(t, "No usage recorded yet", "Charts and rankings appear after your first request."))
             .into_any_element()
     } else {
-        pair((2., 1.), usage, cost).into_any_element()
+        pair((3., 2.), usage, cost).into_any_element()
     };
     let rankings = (!idle).then(|| pair((1., 1.), models, providers));
-    page.children(head)
-        .child(limits)
-        .child(tiles(t, fitting(room, 200., 4), &v.tiles))
+    page.child(limits)
+        .child(tiles(t, if room >= 560. { 4 } else { 2 }, &v.tiles))
         .child(charts)
         .children(rankings)
         .child(connections)
@@ -343,7 +332,7 @@ fn provider(page: Div, ui: &Ui, t: &Theme, v: &ProviderView, room: f32) -> Div {
     // The room of the limits and of what is measured, which are below each other.
     let main = if wide { (room - GAP) * 2. / 3. } else { room };
     let limits = if v.has_quota {
-        let cards = limits(t, &v.quota, false);
+        let cards = limits(t, &v.quota);
         grid(limit_columns(main, cards.len()), cards).into_any_element()
     } else {
         named_card(t, "limits").child(empty(t, "No limits recorded for this provider", "")).into_any_element()
@@ -460,7 +449,7 @@ fn claude_snippet(t: &Theme, snippet: &str) -> Stateful<Div> {
 fn opencode(page: Div, ui: &Ui, t: &Theme, v: &OpenCodeView, room: f32) -> Div {
     let columns = fitting(room, 200., 4);
     let page = page.child(tiles(t, columns, &v.tiles)).when(!v.blocks.is_empty(), |d| {
-        d.child(heading(t, "Usage remaining", v.quota_note.clone())).child(quota_cards(t, &v.blocks, room))
+        d.child(panel(t, "Usage remaining", &v.quota_note).child(limit_rows(t, &v.blocks, room)))
     });
     let tabs = segments(t, "tabs", &OPENCODE_TABS, ui.view.opencode_tab, |i, cx| {
         with_ui(cx, move |ui, cx| {

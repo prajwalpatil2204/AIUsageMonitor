@@ -10,6 +10,8 @@ called AI Usage Monitor; the entries below keep that name.
 - A new dashboard on every page, in light and dark: a grouped menu, a status line,
   charts that show the values under the pointer, and details of a session or a model
   next to its list. It adapts to small windows.
+- The Dashboard page has all limits in one short list, the four figures that matter,
+  and bars for tokens and costs per day. It lists only the tools you use.
 - The dashboard is drawn by the graphics card with GPUI, and no longer with Slint. It
   uses more memory than before while it is open, about 65 MB and as much graphics
   memory, and gives it back when it is closed.

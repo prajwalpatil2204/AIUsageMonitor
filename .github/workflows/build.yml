@@ -35,6 +35,12 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p tokenpulse
 
+      - name: Upload exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: tokenpulse-exe
+          path: target/release/tokenpulse.exe
+
       # Fails if a library has a license that is not in about.toml.
       - name: Collect licenses
         shell: pwsh
@@ -99,12 +105,6 @@ jobs:
           $new = (Get-ChildItem release/TokenPulse_*_x64-setup.exe)[0]
           $version = $new.Name.Split('_')[1]
           ./tools/test-installer.ps1 -Released (Get-ChildItem released)[0].FullName -New $new.FullName -Version $version
-
-      - name: Upload exe
-        uses: actions/upload-artifact@v7
-        with:
-          name: tokenpulse-exe
-          path: target/release/tokenpulse.exe
 
       - name: Upload installer
         uses: actions/upload-artifact@v7
