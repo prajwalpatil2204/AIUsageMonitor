@@ -1152,7 +1152,13 @@ const MENU_ITEMS: [(Page, &str, &str); 8] = [
 
 /// A Windows caption button. Windows does the clicking, so the area is marked, not handled,
 /// which keeps snap layouts and the close-to-tray check working.
-fn caption(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &Theme) -> Stateful<Div> {
+fn caption(
+    id: &'static str,
+    symbol: &'static str,
+    area: WindowControlArea,
+    t: &Theme,
+    action: fn(isize),
+) -> Stateful<Div> {
     let close = matches!(area, WindowControlArea::Close);
     let hover: Hsla = if close { gpui::rgb(0xc42b1c).into() } else { t.hover() };
     let hover_ink: Hsla = if close { gpui::rgb(0xffffff).into() } else { t.ink };
@@ -1166,6 +1172,11 @@ fn caption(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &
         .h_full()
         .text_color(t.ink)
         .hover(move |s| s.bg(hover).text_color(hover_ink))
+        .on_click(move |_, window, _| {
+            if let Some(handle) = win::handle_of(window) {
+                action(handle);
+            }
+        })
         .child(icon(symbol, 10.))
 }
 
@@ -1289,18 +1300,19 @@ impl Ui {
             .flex_none()
             .h(u(36.))
             .w_full()
-            .window_control_area(WindowControlArea::Drag)
+            // Only the name area drags. A drag area behind the buttons takes their clicks.
             .child(
                 line(8.)
                     .flex_1()
                     .h_full()
                     .pl(u(12.))
+                    .window_control_area(WindowControlArea::Drag)
                     .child(img(logo()).flex_none().size(u(16.)))
                     .child(div().text_size(u(12.)).text_color(t.muted).child(aim_core::APP_NAME)),
             )
-            .child(caption("min", "\u{e921}", WindowControlArea::Min, t))
-            .child(caption("max", zoom, WindowControlArea::Max, t))
-            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t))
+            .child(caption("min", "\u{e921}", WindowControlArea::Min, t, win::minimize))
+            .child(caption("max", zoom, WindowControlArea::Max, t, win::toggle_maximize))
+            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t, win::close))
     }
 
     /// Moves the page by a part of what can be seen of it.
