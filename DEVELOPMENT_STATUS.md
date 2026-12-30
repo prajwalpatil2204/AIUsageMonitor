@@ -1,14 +1,16 @@
 # Development status
 
-Updated: 2026-12-28, version 1.3.0
+Updated: 2026-12-30, version 1.6.0
 
 ## State
 
-- The app is native: `aim-app` draws its interface with Slint. The former
-  Tauri shell, React frontend and WebView2 dependency are gone.
+- The app is native. GPUI draws the dashboard; the overlay, the taskbar rings and
+  the tray icon use Windows directly and need no graphics card. Slint, which drew
+  everything until 1.5.0, is gone.
 - `cargo test --workspace` covers collectors, limits, prices, storage, alerts,
   number and time formats, chart curves, table paging and every settings row.
-- GitHub Actions runs the tests and builds the exe and the installer.
+- GitHub Actions runs the tests, starts every page, and builds the exe and the
+  installer.
 
 ## Known limits of the data
 

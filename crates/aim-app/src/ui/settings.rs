@@ -1,23 +1,32 @@
 //! Settings page: the rows of every section and what changing them does. Rows
 //! and changes are matched by id, both in this file.
 
-use super::gen::*;
-use super::views::{self, fact, model, Pages};
+use super::types::*;
+use super::views::{self, fact, Pages};
 use crate::backend::{Diagnostics, ProviderInfo};
 use crate::format as f;
+use crate::win;
 use aim_core::db::repo::queries::{AlertConfigRow, SyncHistoryRow};
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
-use aim_core::settings::{AppSettings, MonitorPreference, OverlayAnchor, OverlayShortcut, TaskbarPosition};
+use aim_core::settings::{AppSettings, Material, MonitorPreference, OverlayAnchor, OverlayShortcut, TaskbarPosition};
 use aim_core::types::{AlertKind, Theme};
-use slint::ModelRc;
 
-pub const DATABASE: i32 = 4;
-pub const PRICING: i32 = 5;
-pub const ABOUT: i32 = 6;
+pub const SECTIONS: [&str; 7] =
+    ["General", "Overlay", "Notifications", "Providers and data", "Database", "Pricing", "About"];
+pub const DATABASE: usize = 4;
+pub const PRICING: usize = 5;
+pub const ABOUT: usize = 6;
 
 const THEMES: [(Theme, &str); 3] =
     [(Theme::System, "Same as Windows"), (Theme::Light, "Light"), (Theme::Dark, "Dark")];
+/// Those that need a newer Windows come last.
+const MATERIALS: [(Material, &str); 4] = [
+    (Material::Opaque, "Opaque"),
+    (Material::Acrylic, "Acrylic"),
+    (Material::Mica, "Mica"),
+    (Material::MicaAlt, "Mica Alt"),
+];
 const ANCHORS: [(OverlayAnchor, &str); 3] = [
     (OverlayAnchor::BottomRight, "Bottom right, near the clock"),
     (OverlayAnchor::BottomLeft, "Bottom left"),
@@ -101,21 +110,21 @@ fn choice<T: PartialEq>(id: &str, label: &str, options: &[(T, &str)], current: T
         id: id.into(),
         kind: RowKind::Choice,
         label: label.into(),
-        options: model(options.iter().map(|o| o.1.into()).collect()),
-        index: options.iter().position(|o| o.0 == current).unwrap_or(0) as i32,
+        options: options.iter().map(|o| o.1.into()).collect(),
+        index: options.iter().position(|o| o.0 == current).unwrap_or(0),
         ..Default::default()
     }
 }
 
 fn card(title: &str, subtitle: &str, rows: Vec<SettingRow>) -> SettingCard {
-    SettingCard { title: title.into(), subtitle: subtitle.into(), rows: model(rows), ..Default::default() }
+    SettingCard { title: title.into(), subtitle: subtitle.into(), rows, ..Default::default() }
 }
 
-fn buttons(list: &[(&str, &str)]) -> ModelRc<Item> {
-    model(list.iter().map(|(key, title)| Item { key: (*key).into(), title: (*title).into(), ..Default::default() }).collect())
+fn buttons(list: &[(&str, &str)]) -> Vec<Item> {
+    list.iter().map(|(key, title)| Item { key: (*key).into(), title: (*title).into(), ..Default::default() }).collect()
 }
 
-pub fn section(index: i32, s: &AppSettings, status: &MonitorStatus, extra: &Extra, pages: &Pages) -> SettingsView {
+pub fn section(index: usize, s: &AppSettings, status: &MonitorStatus, extra: &Extra, pages: &Pages) -> SettingsView {
     let (left, right) = match index {
         0 => general(s, extra),
         1 => overlay(s, extra),
@@ -125,7 +134,7 @@ pub fn section(index: i32, s: &AppSettings, status: &MonitorStatus, extra: &Extr
         ABOUT => about(status, extra),
         _ => Default::default(),
     };
-    let mut view = SettingsView { left: model(left), right: model(right), ..Default::default() };
+    let mut view = SettingsView { left, right, ..Default::default() };
     if index == PRICING {
         view.table_title = "Prices".into();
         view.table_note =
@@ -140,6 +149,17 @@ pub fn section(index: i32, s: &AppSettings, status: &MonitorStatus, extra: &Extr
 }
 
 type Columns = (Vec<SettingCard>, Vec<SettingCard>);
+
+/// Offers what this version of Windows has.
+fn material(current: Material) -> SettingRow {
+    let count = MATERIALS.iter().take_while(|m| win::has_material(m.0)).count();
+    let description = if win::transparency_is_on() {
+        "What is behind the menu and the title bar."
+    } else {
+        "Opaque for now, because transparency effects are off in Windows."
+    };
+    SettingRow { description: description.into(), ..choice("material", "Theme style", &MATERIALS[..count], current) }
+}
 
 fn general(s: &AppSettings, extra: &Extra) -> Columns {
     let monitoring = card(
@@ -159,6 +179,7 @@ fn general(s: &AppSettings, extra: &Extra) -> Columns {
             toggle("start-minimized", "Start in the tray", "The dashboard stays closed until you open it.", s.start_minimized),
             toggle("close-to-tray", "Keep running when the window is closed", "Exit from the tray menu.", s.close_to_tray),
             choice("theme", "Theme", &THEMES, s.theme),
+            material(s.material),
         ],
     );
     let updates = card(
@@ -262,11 +283,11 @@ fn data_sources(s: &AppSettings, extra: &Extra) -> Columns {
 fn database(s: &AppSettings, extra: &Extra) -> Columns {
     let mut main = card("Database", "Everything stays on this computer. Nothing is uploaded.", Vec::new());
     if let Some(d) = &extra.diagnostics {
-        main.facts = model(vec![
+        main.facts = vec![
             fact("File", d.database_path.as_str()),
             fact("Size", f::bytes(d.database_size_bytes)),
             fact("Check", if d.integrity_check == "ok" { "No errors found" } else { d.integrity_check.as_str() }),
-        ]);
+        ];
     }
     main.buttons = buttons(&[("backup", "Back up now"), ("restore", "Restore a backup"), ("open-folder", "Open folder")]);
     let mut export = card("Export", "", Vec::new());
@@ -290,7 +311,7 @@ fn about(status: &MonitorStatus, extra: &Extra) -> Columns {
     let mut app = card("This installation", "", Vec::new());
     app.buttons = buttons(&[("open-log", "Open log file")]);
     let Some(d) = &extra.diagnostics else { return (vec![app], Vec::new()) };
-    app.facts = model(vec![
+    app.facts = vec![
         fact("Version", d.app_version.as_str()),
         fact("Database version", d.schema_version.to_string()),
         fact("Key storage", d.secret_store.as_str()),
@@ -299,25 +320,24 @@ fn about(status: &MonitorStatus, extra: &Extra) -> Columns {
         fact("Last collection", f::local_date_time(status.last_run_at.as_deref())),
         fact("Duration", status.last_run_duration_ms.map(|ms| format!("{ms} ms")).unwrap_or(f::DASH.into())),
         fact("Last error", status.last_error.as_deref().unwrap_or("None")),
-    ]);
+    ];
     let mut folders = card("Folders looked for", "", Vec::new());
-    folders.facts = model(
-        d.probes
-            .iter()
-            .map(|p| Fact {
-                label: p.label.as_str().into(),
-                value: if p.exists { p.path.as_str().into() } else { format!("Not found: {}", p.path).into() },
-                tone: Tone::Neutral,
-            })
-            .collect(),
-    );
+    folders.facts = d
+        .probes
+        .iter()
+        .map(|p| Fact {
+            label: p.label.as_str().into(),
+            value: if p.exists { p.path.as_str().into() } else { format!("Not found: {}", p.path) },
+            tone: Tone::Neutral,
+        })
+        .collect();
     let mut stored = card("Stored records", "", Vec::new());
-    stored.facts = model(d.table_counts.iter().map(|t| fact(&t.table, f::number(t.count))).collect());
+    stored.facts = d.table_counts.iter().map(|t| fact(&t.table, f::number(t.count))).collect();
     (vec![app, folders], vec![stored])
 }
 
 /// Rows of the Alerts page: (limit warnings, other events).
-pub fn alert_rows(rules: &[AlertConfigRow]) -> (ModelRc<SettingRow>, ModelRc<SettingRow>) {
+pub fn alert_rows(rules: &[AlertConfigRow]) -> (Vec<SettingRow>, Vec<SettingRow>) {
     let id = |r: &AlertConfigRow| format!("alert:{}", r.id);
     let mut thresholds: Vec<&AlertConfigRow> =
         rules.iter().filter(|r| r.kind == AlertKind::Threshold.as_str()).collect();
@@ -345,7 +365,7 @@ pub fn alert_rows(rules: &[AlertConfigRow]) -> (ModelRc<SettingRow>, ModelRc<Set
             Some(toggle(&id(r), label, description, r.enabled))
         })
         .collect();
-    (model(warnings), model(events))
+    (warnings, events)
 }
 
 /// Fields a provider can be configured with, as "config:<key>" rows.
@@ -397,6 +417,7 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
         ("start-minimized", On(on)) => s.start_minimized = *on,
         ("close-to-tray", On(on)) => s.close_to_tray = *on,
         ("theme", Choice(i)) => s.theme = THEMES[*i].0,
+        ("material", Choice(i)) => s.material = MATERIALS[*i].0,
         ("overlay", On(on)) => s.overlay.enabled = *on,
         ("shortcut", Choice(i)) => s.overlay.shortcut = SHORTCUTS[*i].0,
         ("compact", On(on)) => s.overlay.compact = *on,
@@ -433,7 +454,6 @@ pub fn apply(s: &mut AppSettings, id: &str, change: &Change) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slint::Model;
 
     /// Changing any row to a new value must be understood by `apply`, except
     /// "autostart", which lives in the Windows registry.
@@ -458,13 +478,13 @@ mod tests {
         let mut seen = 0;
         for index in 0..=ABOUT {
             let view = section(index, &defaults, &status, &extra, &Pages::new());
-            for row in view.left.iter().chain(view.right.iter()).flat_map(|c| c.rows.iter().collect::<Vec<_>>()) {
+            for row in view.left.iter().chain(view.right.iter()).flat_map(|c| &c.rows) {
                 let change = match row.kind {
                     RowKind::Toggle => Change::On(!row.on),
                     RowKind::Number if row.value == row.minimum => Change::Value(row.maximum),
                     RowKind::Number => Change::Value(row.minimum),
                     RowKind::Text => Change::Text("C:\\data".into()),
-                    RowKind::Choice => Change::Choice(row.options.row_count() - 1),
+                    RowKind::Choice => Change::Choice(row.options.len() - 1),
                 };
                 let mut changed = defaults.clone();
                 let applied = apply(&mut changed, &row.id, &change);

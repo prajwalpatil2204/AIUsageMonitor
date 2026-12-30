@@ -6,10 +6,11 @@ unit-tested there. **aim-app** draws the result and connects it to Windows.
 
 ```
 aim-app (one process)
-  main thread        tray icon, overlay window, dashboard window (Slint)
+  main thread        tray icon, overlay, taskbar rings, dashboard window (GPUI)
   aim-queries        runs database queries for the open page
   aim-scheduler      collects on a schedule, applies retention
   aim-watcher        collects a tool shortly after its files change
+  aim-taskbar        looks for free room on the taskbar
         |
         v
 aim-core
@@ -69,22 +70,29 @@ where the last pass stopped.
 | `main.rs` | Start-up: single instance, logging, database, notifications. |
 | `state.rs` | Shared state, collection runs, scheduler and file watcher. Knows no windows; it calls `on_change` when there is new data. |
 | `backend.rs` | Queries and actions behind the pages. |
-| `ui/mod.rs` | Tray, overlay and dashboard: creates the windows, loads the data of the open page, handles every action. |
-| `ui/views.rs` | Turns core data into the structures of `ui/types.slint`. |
+| `ui/mod.rs` | The dashboard window: loads the data of the open page and handles every action, also those from the tray, the overlay and the rings. |
+| `ui/views.rs` | Turns core data into the structures of `ui/types.rs`. Their texts are ready to show. |
+| `ui/pages.rs`, `ui/widgets.rs`, `ui/input.rs`, `ui/theme.rs` | What the pages look like, drawn with GPUI: layout, building blocks, text fields, colors and fonts. |
+| `ui/panels.rs` | Shows and removes the tray icon, the overlay, the rings and their info box. |
 | `ui/settings.rs` | The rows of the Settings page, and what changing them does. |
-| `format.rs`, `charts.rs` | Numbers, times and chart curves as text. |
-| `win.rs` | Everything that calls Windows directly: overlay style and position, notifications, autostart, dialogs. |
-| `ui/*.slint` | The interface. It only lays out texts that are ready to show. |
+| `overlay.rs`, `rings.rs`, `tray.rs` | The small windows that are always there, and the tray icon. |
+| `native.rs` | See-through windows drawn with GDI+, which the overlay and the rings are made of. |
+| `taskbar.rs` | Finds free room on the taskbar and keeps the rings there. |
+| `format.rs`, `charts.rs` | Numbers, times and the curves of the charts. |
+| `win.rs` | Other calls to Windows: notifications, autostart, monitors, dialogs. |
 
 Rules that keep it small and responsive:
 
-- The interface is drawn by Slint's software renderer. There is no browser
-  engine and no GPU context.
-- The dashboard window exists only while it is open. Closing it to the tray
-  frees its memory. The overlay is a separate window.
+- There is no browser engine. Only the dashboard uses GPUI and the graphics
+  card, and only while it is open. Closing it to the tray frees both.
+- The overlay and the rings are pictures that Windows shows by itself. They are
+  drawn when their content changes, and cost nothing in between.
+- Calls to Windows that can deliver messages run between the tasks of GPUI
+  (`panels::later`), never while it is in use. Messages of the small windows
+  come back through `post`.
 - Database work never runs on the main thread. A result is dropped when the user
   has moved to another page in the meantime.
-- The open page is refreshed every 10 seconds and after each collection, but not
+- The open page is refreshed every 30 seconds and after each collection, but not
   while it is closed or minimised.
 - Settings are applied at once and written shortly after the last change.
 

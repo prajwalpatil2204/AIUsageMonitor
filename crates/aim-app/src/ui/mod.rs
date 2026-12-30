@@ -1,186 +1,174 @@
-//! Tray icon, taskbar rings, overlay and dashboard.
+//! The dashboard, and what the tray icon, the overlay and the taskbar rings show.
 //!
-//! Windows live on the main thread. Database work runs on one worker thread and
-//! hands its result back, so the interface never waits for a collection. The
-//! dashboard window only exists while it is open, which keeps memory low.
+//! Everything here runs on the main thread. Database work runs on one worker
+//! thread and hands its result back, so the interface never waits for a
+//! collection. The dashboard window only exists while it is open, and the
+//! graphics card is only used then, which keeps memory low.
 
+mod input;
+mod pages;
+mod panels;
 mod settings;
+mod theme;
+pub mod types;
 mod views;
-
-mod gen {
-    #![allow(clippy::all, unused_qualifications)]
-    slint::include_modules!();
-}
+mod widgets;
 
 use crate::backend::{self, ProviderDetail, ProviderInfo};
 use crate::format as f;
+use crate::overlay;
+use crate::rings;
 use crate::state::{monitor_status, run_collection, start_background_workers, AppState};
-use crate::taskbar;
+use crate::tray;
 use crate::win;
 use aim_core::db::repo::queries::{AlertConfigRow, NotificationRow, SessionRow, UsageFilter};
 use aim_core::engine::MonitorStatus;
 use aim_core::pricing::PriceRow;
 use aim_core::quota::QuotaOverview;
-use aim_core::settings::AppSettings;
+use aim_core::settings::{AppSettings, Material};
 use aim_core::types::{AlertKind, Theme as ThemeSetting};
 use aim_core::usage::{DashboardSummary, ModelDirectoryEntry, OpenCodeOverview, SessionDetail};
 use chrono::Utc;
-use gen::*;
+use futures::channel::mpsc::{unbounded, UnboundedSender};
+use futures::StreamExt as _;
+use gpui::{
+    actions, div, img, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, Entity,
+    FocusHandle, Global, GraphicalEnvironment, Hsla, Image, ImageFormat, KeyBinding, QuitMode, Role, ScrollHandle, Stateful,
+    Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, WindowingRequest,
+};
 use settings::{Change, Extra};
-use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-use slint::{CloseRequestResponse, ComponentHandle, PlatformError, SharedString, Timer, TimerMode};
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use views::{Context, Pages};
+use theme::{text_font, u, Theme};
+use types::*;
+use views::Pages;
+use widgets::{banner, button, column, icon, line, small, Scrollbar, STRONG};
 
-const OVERLAY_WIDTH: f64 = 340.0;
 const RANGES: [i64; 4] = [7, 30, 90, 3650];
 const ANALYTICS_DAYS: [i64; 5] = [7, 14, 30, 90, 365];
 const BUCKETS: [&str; 4] = ["hour", "day", "week", "month"];
 const TICK: Duration = Duration::from_secs(5);
-/// Ticks between periodic dashboard reloads (6 × 5 s = 30 s).
-const LABEL_RELOAD_TICKS: u32 = 6;
-/// Ticks between periodic overlay reloads (6 × 5 s = 30 s).
-const OVERLAY_RELOAD_TICKS: u32 = 6;
-/// A shown window exists for Windows only after the next turn of the event loop.
-const WINDOW_RETRY: Duration = Duration::from_millis(10);
-/// How often a placed overlay is checked and corrected, see `check_overlay`.
-const OVERLAY_CHECKS: u8 = 5;
+/// Ticks between periodic reloads (6 x 5 s = 30 s).
+const RELOAD_TICKS: u32 = 6;
 /// How often the rings follow changes of the taskbar that Windows does not announce.
 const RINGS_CHECK: Duration = Duration::from_secs(1);
 /// How long the pointer rests on a ring before the info box appears.
 const HINT_DELAY: Duration = Duration::from_millis(350);
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+const NOTICE_TIME: Duration = Duration::from_secs(8);
+
+/// Wanted and smallest size of the window in logical pixels.
+const WINDOW: (f64, f64) = (1180.0, 760.0);
+const SMALLEST: (f32, f32) = (760.0, 480.0);
+/// Width of the menu, and below which width of the window it only has icons.
+const MENU: f32 = 232.0;
+const MENU_ICONS: f32 = 60.0;
+const MENU_FROM: f32 = 960.0;
+/// Space around the page.
+const EDGE: f32 = 20.0;
+
+actions!(dashboard, [NextField, PreviousField, PageUp, PageDown]);
 
 type Job = Box<dyn FnOnce(&AppState) + Send>;
+type UiJob = Box<dyn FnOnce(&mut Ui, &mut Context<Ui>) + Send>;
 type Outcome<T> = Result<T, String>;
 
-thread_local! {
-    static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
-    /// True while the overlay or the rings are being created: `run` gives their
-    /// windows other attributes than the dashboard.
-    static CREATING_PANEL: Cell<bool> = const { Cell::new(false) };
+static POST: OnceLock<UnboundedSender<UiJob>> = OnceLock::new();
+
+/// Runs `job` on the main thread soon. Can be called from any thread, and also
+/// while Windows or GPUI is in the middle of something.
+fn post(job: impl FnOnce(&mut Ui, &mut Context<Ui>) + Send + 'static) {
+    if let Some(sender) = POST.get() {
+        let _ = sender.unbounded_send(Box::new(job));
+    }
 }
 
-fn with_ui(action: impl FnOnce(&Rc<Ui>)) {
-    let ui = UI.with(|slot| slot.borrow().clone());
-    if let Some(ui) = ui {
-        action(&ui);
-    }
+struct Handle(Entity<Ui>);
+
+impl Global for Handle {}
+
+/// Runs `action` now, for what happens inside the window.
+fn with_ui(cx: &mut App, action: impl FnOnce(&mut Ui, &mut Context<Ui>)) {
+    let ui = cx.global::<Handle>().0.clone();
+    ui.update(cx, action);
 }
 
 /// Opens the dashboard. Can be called from any thread.
 pub fn request_show() {
-    let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.open_main(None)));
+    post(|ui, cx| ui.open_main(None, cx));
 }
 
 /// Shows or hides the overlay. Can be called from any thread.
 fn request_toggle_overlay() {
-    let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.toggle_overlay()));
+    post(|ui, cx| ui.toggle_overlay(cx));
 }
 
 /// Moves the rings to the free room on the taskbar. Can be called from any thread.
 fn request_place_rings() {
-    let _ = slint::invoke_from_event_loop(|| with_ui(|ui| ui.place_rings()));
-}
-
-/// Tells a window the scaling of the monitor it was moved to.
-fn set_scale(window: &slint::Window, factor: f64) {
-    let scale_factor = factor as f32;
-    if (window.scale_factor() - scale_factor).abs() > 0.01 {
-        let _ = window.dispatch_event_with_result(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
-    }
+    post(|_, cx| panels::later(cx, |p| p.place_rings()));
 }
 
 /// Shows changed data. Can be called from any thread.
 pub fn request_reload() {
-    let _ = slint::invoke_from_event_loop(|| {
-        with_ui(|ui| {
-            ui.show_collecting();
-            ui.reload();
-            ui.reload_overlay();
-        })
+    post(|ui, cx| {
+        ui.show_overlay(false, cx);
+        ui.reload(cx);
+        ui.reload_overlay();
+        cx.notify();
     });
 }
 
-pub fn run(state: Arc<AppState>, autostarted: bool) -> Result<(), PlatformError> {
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .renderer_name("software".into())
-        .with_winit_window_attributes_hook(|attributes| {
-            if CREATING_PANEL.get() {
-                attributes.with_active(false).with_skip_taskbar(true)
-            } else {
-                attributes
-            }
-        })
-        .select()?;
+/// Finds a page by its name in the menu, and for "settings/3" one of its parts.
+fn page_named(name: &str) -> Option<(Page, usize)> {
+    let (page, section) = name.split_once('/').unwrap_or((name, "0"));
+    let found = MENU_ITEMS.iter().find(|item| item.1.eq_ignore_ascii_case(page))?;
+    Some((found.0, section.parse().ok().filter(|i| *i < settings::SECTIONS.len())?))
+}
 
+/// Runs the app until the user ends it. `page` is opened first if there is one.
+pub fn run(state: Arc<AppState>, autostarted: bool, page: Option<String>) -> Result<(), String> {
     let (jobs, inbox) = channel::<Job>();
     let worker_state = state.clone();
     std::thread::Builder::new()
         .name("aim-queries".into())
         .spawn(move || inbox.into_iter().for_each(|job| job(&worker_state)))
-        .map_err(|e| PlatformError::Other(e.to_string()))?;
+        .map_err(|e| e.to_string())?;
+    let (sender, mut posted) = unbounded::<UiJob>();
+    let _ = POST.set(sender);
 
-    let settings = state.settings();
-    let ui = Rc::new(Ui {
-        tray: Tray::new()?,
-        main: RefCell::default(),
-        overlay: RefCell::default(),
-        rings: RefCell::default(),
-        rings_check: Timer::default(),
-        rings_bar: Cell::default(),
-        rings_outdated: Cell::default(),
-        hint: RefCell::default(),
-        hint_delay: Timer::default(),
-        hovered: RefCell::default(),
-        tokens_today: RefCell::default(),
-        pace: RefCell::default(),
-        view: RefCell::default(),
-        data: RefCell::default(),
-        overview: RefCell::default(),
-        update: RefCell::default(),
-        loading: Cell::default(),
-        reload_again: Cell::default(),
-        visit: Cell::default(),
-        ticks: Cell::default(),
-        tick: Timer::default(),
-        notice: Timer::default(),
-        save: Timer::default(),
-        settings: RefCell::new(settings.clone()),
-        jobs,
-        state: state.clone(),
+    // Without a window the graphics card is left alone, see `open_window`.
+    let app = gpui_platform::application()
+        .with_windowing(WindowingRequest::Headless)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx: &mut App| {
+        input::bind_keys(cx);
+        cx.bind_keys([
+            KeyBinding::new("tab", NextField, None),
+            KeyBinding::new("shift-tab", PreviousField, None),
+            KeyBinding::new("pageup", PageUp, None),
+            KeyBinding::new("pagedown", PageDown, None),
+        ]);
+        let ui = cx.new(|cx| Ui::new(state.clone(), jobs, cx));
+        cx.set_global(Handle(ui.clone()));
+        ui.update(cx, |ui, cx| ui.start(autostarted, page.as_deref().and_then(page_named), cx));
+        cx.spawn(async move |cx| {
+            while let Some(job) = posted.next().await {
+                ui.update(cx, |ui, cx| job(ui, cx));
+            }
+        })
+        .detach();
+        start_background_workers(&state);
     });
-    UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
-
-    ui.connect_tray();
-    ui.tick.start(TimerMode::Repeated, TICK, || with_ui(|ui| ui.on_tick()));
-    ui.reload_overlay();
-    if !win::set_shortcut(settings.overlay.shortcut, request_toggle_overlay) {
-        tracing::warn!("another app uses the keys of the overlay");
-    }
-    if !autostarted && !settings.start_minimized {
-        ui.open_main(None);
-    } else if !autostarted {
-        // Tell the user where the app went.
-        let _ = win::toast("TokenPulse is running", "Click its icon in the tray to open the dashboard.");
-    }
-    start_background_workers(&state);
-
-    let result = slint::run_event_loop_until_quit();
-    ui.save_now();
-    UI.with(|slot| slot.borrow_mut().take());
-    result
+    Ok(())
 }
 
 /// What the user chose on the pages.
 struct ViewState {
     page: Page,
     provider: String,
+    opencode_tab: usize,
     opencode_range: usize,
     model_search: String,
     model_provider: Option<String>,
@@ -190,13 +178,11 @@ struct ViewState {
     analytics_provider: Option<String>,
     session_tool: Option<String>,
     session: Option<String>,
-    section: i32,
+    model: Option<String>,
+    section: usize,
     pages: Pages,
     snippet: String,
-    /// Provider whose fields are on screen: they are not replaced while the
-    /// user may be typing.
-    fields_of: String,
-    /// Values behind the entries of the filter lists; the first entry is "all".
+    /// Values behind the entries of the filter lists, without "all".
     model_providers: Vec<String>,
     analytics_providers: Vec<(String, String)>,
     session_tools: Vec<(String, String)>,
@@ -207,6 +193,7 @@ impl Default for ViewState {
         ViewState {
             page: Page::Dashboard,
             provider: String::new(),
+            opencode_tab: 0,
             opencode_range: 1,
             model_search: String::new(),
             model_provider: None,
@@ -216,10 +203,10 @@ impl Default for ViewState {
             analytics_provider: None,
             session_tool: None,
             session: None,
+            model: None,
             section: 0,
             pages: Pages::new(),
             snippet: String::new(),
-            fields_of: String::new(),
             model_providers: Vec::new(),
             analytics_providers: Vec::new(),
             session_tools: Vec::new(),
@@ -239,151 +226,272 @@ enum PageData {
     Settings(Box<Extra>),
 }
 
+/// The same, ready to draw.
+enum PageView {
+    Dashboard(DashboardView),
+    Providers(Vec<ProviderCard>),
+    Provider(Box<ProviderView>),
+    OpenCode(OpenCodeView),
+    Models(ModelsView),
+    Analytics(AnalyticsView),
+    Sessions(SessionsView),
+    Alerts(AlertsView),
+    Settings(SettingsView),
+}
+
 struct Ui {
-    tray: Tray,
-    main: RefCell<Option<MainWindow>>,
-    overlay: RefCell<Option<OverlayWindow>>,
-    rings: RefCell<Option<TaskbarWindow>>,
-    rings_check: Timer,
-    /// The taskbar the window of the rings was made for.
-    rings_bar: Cell<Option<isize>>,
-    rings_outdated: Cell<bool>,
-    hint: RefCell<Option<HintWindow>>,
-    hint_delay: Timer,
-    /// Provider under the pointer and the middle of its ring.
-    hovered: RefCell<Option<(String, f64)>>,
-    /// For the rings of providers without a limit.
-    tokens_today: RefCell<HashMap<String, i64>>,
-    /// Tokens per minute of the providers in use right now.
-    pace: RefCell<HashMap<String, i64>>,
-    view: RefCell<ViewState>,
+    window: Option<AnyWindowHandle>,
+    /// The same window for calls to Windows.
+    handle: Option<isize>,
+    opening: bool,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    view: ViewState,
     /// Data of the current page, kept to sort, search and page without a query.
-    data: RefCell<Option<(PageData, MonitorStatus)>>,
-    overview: RefCell<Option<QuotaOverview>>,
+    data: Option<(PageData, MonitorStatus)>,
+    shown: Option<PageView>,
+    sync_text: String,
+    monitor_text: String,
+    notice: Tag,
+    /// Typed, but not stored yet.
+    secret: String,
+    price: [String; 6],
+    new_warning: i32,
+
+    overview: Option<QuotaOverview>,
+    /// For the rings of providers without a limit.
+    tokens_today: HashMap<String, i64>,
+    /// Tokens per minute of the providers in use right now.
+    pace: HashMap<String, i64>,
     /// A newer version of the app.
-    update: RefCell<Option<String>>,
-    loading: Cell<bool>,
-    reload_again: Cell<bool>,
+    update: Option<String>,
+    /// Provider under the pointer and the middle of its ring.
+    hovered: Option<(String, f64)>,
+
+    loading: bool,
+    reload_again: bool,
+    /// Skipped while the window was minimized.
+    reload_missed: bool,
     /// Changes with every page visit, so a late answer is not shown elsewhere.
-    visit: Cell<u64>,
-    ticks: Cell<u32>,
-    tick: Timer,
-    notice: Timer,
-    save: Timer,
-    settings: RefCell<AppSettings>,
+    visit: usize,
+    ticks: u32,
+    // Timers. Dropping one stops it.
+    rings_check: Option<Task<()>>,
+    hint_delay: Option<Task<()>>,
+    notice_time: Option<Task<()>>,
+    save: Option<Task<()>>,
+
+    settings: AppSettings,
     jobs: Sender<Job>,
     state: Arc<AppState>,
 }
 
 impl Ui {
+    fn new(state: Arc<AppState>, jobs: Sender<Job>, cx: &mut Context<Self>) -> Ui {
+        Ui {
+            window: None,
+            handle: None,
+            opening: false,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            view: ViewState::default(),
+            data: None,
+            shown: None,
+            sync_text: String::new(),
+            monitor_text: String::new(),
+            notice: Tag::default(),
+            secret: String::new(),
+            price: Default::default(),
+            new_warning: 80,
+            overview: None,
+            tokens_today: HashMap::new(),
+            pace: HashMap::new(),
+            update: None,
+            hovered: None,
+            loading: false,
+            reload_again: false,
+            reload_missed: false,
+            visit: 0,
+            ticks: 0,
+            rings_check: None,
+            hint_delay: None,
+            notice_time: None,
+            save: None,
+            settings: state.settings(),
+            jobs,
+            state,
+        }
+    }
+
+    fn start(&mut self, autostarted: bool, page: Option<(Page, usize)>, cx: &mut Context<Self>) {
+        cx.set_global(self.theme());
+        self.show_tray(cx);
+        self.reload_overlay();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            if this.update(cx, |ui, cx| ui.on_tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        if !win::set_shortcut(self.settings.overlay.shortcut, request_toggle_overlay) {
+            tracing::warn!("another app uses the keys of the overlay");
+        }
+        if let Some((page, section)) = page {
+            self.view.section = section;
+            self.open_main(Some(page), cx);
+        } else if !autostarted && !self.settings.start_minimized {
+            self.open_main(None, cx);
+        } else if !autostarted {
+            // Tell the user where the app went.
+            std::thread::spawn(|| {
+                let _ = win::toast("TokenPulse is running", "Click its icon in the tray to open the dashboard.");
+            });
+        }
+    }
+
     /// Runs `work` on the worker thread and `done` with its result on this one.
     fn query<T: Send + 'static>(
         &self,
         work: impl FnOnce(&AppState) -> T + Send + 'static,
-        done: impl FnOnce(&Rc<Ui>, T) + Send + 'static,
+        done: impl FnOnce(&mut Ui, T, &mut Context<Ui>) + Send + 'static,
     ) {
         let _ = self.jobs.send(Box::new(move |state| {
             let result = work(state);
-            let _ = slint::invoke_from_event_loop(move || with_ui(|ui| done(ui, result)));
+            post(move |ui, cx| done(ui, result, cx));
         }));
     }
 
     /// Runs a change, reports it and shows the new data.
     fn change(&self, work: impl FnOnce(&AppState) -> Outcome<String> + Send + 'static) {
-        self.query(work, |ui, result| {
+        self.query(work, |ui, result, cx| {
             match result {
-                Ok(message) => ui.show_notice(&message, Tone::Info),
-                Err(message) => ui.show_notice(&message, Tone::Danger),
+                Ok(message) => ui.show_notice(&message, Tone::Info, cx),
+                Err(message) => ui.show_notice(&message, Tone::Danger, cx),
             }
-            ui.reload();
+            ui.reload(cx);
         });
     }
 
-    fn context(&self) -> Context {
-        Context { now: Utc::now(), estimates: self.settings.borrow().show_cost_estimates }
+    fn theme(&self) -> Theme {
+        let wanted = self.settings.material;
+        let shown = if win::has_material(wanted) && win::transparency_is_on() { wanted } else { Material::Opaque };
+        let dark = self.is_dark();
+        Theme::new(dark).on(shown, win::tint_over(shown, dark))
     }
 
     fn is_dark(&self) -> bool {
-        match self.settings.borrow().theme {
+        match self.settings.theme {
             ThemeSetting::Dark => true,
             ThemeSetting::Light => false,
             ThemeSetting::System => win::system_is_dark(),
         }
     }
 
-    fn on_tick(self: &Rc<Self>) {
-        self.apply_theme();
-        self.show_tray();
-        let ticks = self.ticks.get().wrapping_add(1);
-        self.ticks.set(ticks);
+    fn on_tick(&mut self, cx: &mut Context<Self>) {
+        self.apply_theme(cx);
+        self.show_tray(cx);
+        self.ticks = self.ticks.wrapping_add(1);
         // New data arrives through `request_reload` when a collection ends. The
         // periodic reload only refreshes the time-based labels ("4 min ago",
         // countdowns), which change by the minute, so it runs every 30 s.
-        // Alerts, Settings and open filters stay as they are unless data changed.
-        if ticks % LABEL_RELOAD_TICKS == 0 && self.view.borrow().page != Page::Settings {
-            self.reload();
+        // Settings stay as they are unless data changed.
+        let periodic = self.ticks % RELOAD_TICKS == 0;
+        if self.reload_missed || periodic && self.view.page != Page::Settings {
+            self.reload(cx);
         }
-        if ticks % OVERLAY_RELOAD_TICKS == 0 {
+        if periodic {
             self.reload_overlay();
         }
     }
 
-    fn apply_theme(&self) {
-        let dark = self.is_dark();
-        if let Some(main) = self.main.borrow().as_ref() {
-            if main.get_dark() != dark {
-                main.set_dark(dark);
-                if let Some(hwnd) = win::hwnd_of(main.window()) {
-                    win::set_dark_title_bar(hwnd, dark);
-                }
+    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme();
+        let before = Theme::of(cx);
+        if before != theme {
+            cx.set_global(theme);
+            if let Some(window) = self.window.filter(|_| before.material != theme.material) {
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, _| win::set_material(window, theme.material));
+                });
             }
+            cx.refresh_windows();
+            self.show_overlay(false, cx);
         }
-        if let Some(overlay) = self.overlay.borrow().as_ref() {
-            overlay.set_dark(dark);
-        }
-        if let Some(rings) = self.rings.borrow().as_ref() {
-            rings.set_dark(win::taskbar_is_dark());
-            rings.set_accent(win::taskbar_has_accent_color());
+        if let Some(handle) = self.handle {
+            // Also without a change: GPUI sets it when the theme of Windows does.
+            panels::later(cx, move |_| win::set_dark_title_bar(handle, theme.dark));
         }
     }
 
     // ----------------------------------------------------------------- tray
 
-    fn connect_tray(&self) {
-        let tray = &self.tray;
-        tray.on_open_last(|| with_ui(|ui| ui.open_main(None)));
-        tray.on_open(|page| with_ui(|ui| ui.open_main(Some(page))));
-        tray.on_refresh(|| with_ui(|ui| ui.collect(None)));
-        tray.on_toggle_overlay(|| with_ui(|ui| ui.toggle_overlay()));
-        tray.on_toggle_rings(|| {
-            with_ui(|ui| {
-                let on = !ui.settings.borrow().taskbar.enabled;
-                ui.on_change("rings", Change::On(on));
-            })
-        });
-        tray.on_toggle_autostart(|| with_ui(|ui| ui.on_change("autostart", Change::On(!win::autostart_enabled()))));
-        tray.on_get_update(|| win::open(aim_core::updates::DOWNLOAD_PAGE));
-        tray.on_quit(|| {
-            let _ = slint::quit_event_loop();
-        });
-        tray.set_summary(aim_core::APP_NAME.into());
-        self.show_tray();
-        if let Err(e) = tray.show() {
-            tracing::error!(error = %e, "tray icon not shown");
+    fn on_tray(&mut self, command: tray::Command, cx: &mut Context<Self>) {
+        use tray::Command::*;
+        match command {
+            OpenLast => self.open_main(None, cx),
+            OpenDashboard => self.open_main(Some(Page::Dashboard), cx),
+            OpenSettings => self.open_main(Some(Page::Settings), cx),
+            ToggleOverlay => self.toggle_overlay(cx),
+            ToggleRings => {
+                let on = !self.settings.taskbar.enabled;
+                self.on_change("rings", Change::On(on), cx);
+            }
+            Collect => self.collect(None),
+            ToggleAutostart => self.on_change("autostart", Change::On(!win::autostart_enabled()), cx),
+            GetUpdate => win::open(aim_core::updates::DOWNLOAD_PAGE),
+            Quit => self.quit(cx),
         }
     }
 
-    fn show_tray(&self) {
-        self.tray.set_autostart(win::autostart_enabled());
-        self.tray.set_overlay_visible(self.settings.borrow().overlay.enabled);
-        self.tray.set_rings_visible(self.settings.borrow().taskbar.enabled);
+    fn show_tray(&self, cx: &App) {
+        let shown = tray::Shown {
+            summary: self.overview.as_ref().map_or(aim_core::APP_NAME.into(), views::tray_summary),
+            overlay: self.settings.overlay.enabled,
+            rings: self.settings.taskbar.enabled,
+            autostart: win::autostart_enabled(),
+            update: self.new_version().unwrap_or_default().into(),
+        };
+        panels::later(cx, move |p| p.show_tray(shown));
+    }
+
+    fn new_version(&self) -> Option<&str> {
+        self.update.as_deref().filter(|_| self.settings.check_for_updates)
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        // A change may still wait to be written.
+        if self.save.take().is_some() {
+            if let Ok(db) = self.state.lock_db() {
+                let _ = self.settings.save(&db);
+            }
+        }
+        cx.spawn(async move |_, cx| {
+            panels::run(|p| p.close());
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
     }
 
     // -------------------------------------------------------------- overlay
 
-    fn toggle_overlay(self: &Rc<Self>) {
-        let on = !self.settings.borrow().overlay.enabled;
-        self.on_change("overlay", Change::On(on));
+    fn toggle_overlay(&mut self, cx: &mut Context<Self>) {
+        let on = !self.settings.overlay.enabled;
+        self.on_change("overlay", Change::On(on), cx);
+    }
+
+    fn on_overlay(&mut self, event: overlay::Event, cx: &mut Context<Self>) {
+        use overlay::Event::*;
+        match event {
+            Refresh => self.collect(None),
+            ToggleCompact => {
+                let compact = !self.settings.overlay.compact;
+                self.on_change("compact", Change::On(compact), cx);
+            }
+            OpenDashboard => self.open_main(Some(Page::Dashboard), cx),
+            Hide => self.on_change("overlay", Change::On(false), cx),
+            OpenProvider(id) => self.open_provider(&id, cx),
+        }
     }
 
     /// Reads the limits for the overlay, the taskbar rings and the tray icon.
@@ -395,572 +503,241 @@ impl Ui {
                 let pace = backend::get_pace(state, &overview)?;
                 Outcome::Ok((overview, today, pace, backend::get_update(state)?))
             },
-            |ui, result| match result {
+            |ui, result, cx| match result {
                 Ok((overview, today, pace, update)) => {
-                    *ui.update.borrow_mut() = update;
-                    ui.show_update();
-                    ui.tray.set_summary(views::tray_summary(&overview).into());
-                    *ui.overview.borrow_mut() = Some(overview);
-                    *ui.tokens_today.borrow_mut() = today;
-                    *ui.pace.borrow_mut() = pace;
-                    ui.show_overlay(false);
-                    ui.show_rings();
+                    ui.overview = Some(overview);
+                    (ui.tokens_today, ui.pace, ui.update) = (today, pace, update);
+                    ui.show_tray(cx);
+                    ui.show_overlay(false, cx);
+                    ui.show_rings(cx);
+                    cx.notify();
                 }
                 Err(e) => tracing::warn!(error = %e, "limits not read"),
             },
         );
     }
 
-    /// Shows or hides the news about a newer version in the tray and dashboard.
-    fn show_update(&self) {
-        let wanted = self.settings.borrow().check_for_updates;
-        let version: SharedString = self.update.borrow().as_deref().filter(|_| wanted).unwrap_or_default().into();
-        self.tray.set_update(version.clone());
-        self.app(|app| app.set_update(version));
-    }
-
     /// Providers left out of the overlay and the rings: hidden there, or switched
     /// off completely.
     fn hidden_providers(&self) -> Vec<String> {
-        let settings = self.settings.borrow();
-        [settings.overlay.hidden_providers.as_slice(), &settings.disabled_providers].concat()
+        [self.settings.overlay.hidden_providers.as_slice(), &self.settings.disabled_providers].concat()
     }
 
-    /// Creates, updates or removes the overlay. `anchor` moves it back to its
+    /// Shows, updates or removes the overlay. `anchor` moves it back to its
     /// configured place; otherwise it stays where the user dragged it.
-    fn show_overlay(&self, anchor: bool) {
-        let settings = self.settings.borrow().overlay.clone();
-        if !settings.enabled {
-            // Dropping the window also frees its memory.
-            if let Some(overlay) = self.overlay.borrow_mut().take() {
-                let _ = overlay.hide();
-            }
+    fn show_overlay(&self, anchor: bool, cx: &App) {
+        let settings = self.settings.overlay.clone();
+        if settings.enabled && self.overview.is_none() {
             return;
         }
-        let overview = self.overview.borrow();
-        let Some(overview) = overview.as_ref() else { return };
-
-        let created = self.overlay.borrow().is_none();
-        if created {
-            CREATING_PANEL.set(true);
-            let overlay = self.create_overlay();
-            CREATING_PANEL.set(false);
-            match overlay {
-                Ok(overlay) => *self.overlay.borrow_mut() = Some(overlay),
-                Err(e) => return tracing::error!(error = %e, "overlay not created"),
+        let overview = self.overview.as_ref().filter(|_| settings.enabled);
+        let content = overview.map(|overview| {
+            let now = Utc::now();
+            let hidden = self.hidden_providers();
+            let (blocks, message) =
+                views::overlay_blocks(overview, &hidden, settings.compact, settings.show_most_room, now);
+            overlay::Content {
+                blocks,
+                message,
+                updated: format!("updated {}", f::relative(Some(&overview.generated_at), now)),
+                collecting: self.collecting(),
+                compact: settings.compact,
+                bars: settings.show_progress_bars,
+                resets: settings.show_reset_times,
+                dark: self.is_dark(),
+                opacity: settings.opacity,
+                scale: settings.scale,
             }
-        }
-        let overlay = self.overlay.borrow();
-        let Some(overlay) = overlay.as_ref() else { return };
-        let now = Utc::now();
-        let (blocks, message) =
-            views::overlay_blocks(overview, &self.hidden_providers(), settings.compact, settings.show_most_room, now);
-        overlay.set_compact(settings.compact);
-        overlay.set_bars(settings.show_progress_bars);
-        overlay.set_resets(settings.show_reset_times);
-        overlay.set_message(message.into());
-        overlay.set_blocks(blocks);
-        overlay.set_updated(format!("updated {}", f::relative(Some(&overview.generated_at), now)).into());
-
-        if created {
-            if let Err(e) = overlay.show() {
-                return tracing::error!(error = %e, "overlay not shown");
-            }
-        }
-        if created || anchor {
-            self.place_overlay(overlay, OVERLAY_CHECKS);
-        }
-    }
-
-    fn create_overlay(&self) -> Result<OverlayWindow, PlatformError> {
-        let overlay = OverlayWindow::new()?;
-        let window = overlay.window();
-        window.set_size(slint::LogicalSize::new(OVERLAY_WIDTH as f32, 100.0));
-        // Out of sight until `place_overlay` knows the monitor and the height.
-        window.set_position(slint::PhysicalPosition::new(-32_000, -32_000));
-        overlay.set_dark(self.is_dark());
-        overlay.on_refresh(|| with_ui(|ui| ui.collect(None)));
-        overlay.on_toggle_compact(|| {
-            with_ui(|ui| {
-                let compact = !ui.settings.borrow().overlay.compact;
-                ui.on_change("compact", Change::On(compact));
-            })
         });
-        overlay.on_open_dashboard(|| with_ui(|ui| ui.open_main(Some(Page::Dashboard))));
-        overlay.on_hide_overlay(|| with_ui(|ui| ui.on_change("overlay", Change::On(false))));
-        overlay.on_height_changed(|| with_ui(|ui| ui.fit_overlay()));
-        overlay.global::<Actions>().on_open_provider(|id| with_ui(|ui| ui.open_provider(&id)));
-        Ok(overlay)
-    }
-
-    fn place_overlay(&self, overlay: &OverlayWindow, checks: u8) {
-        let Some(hwnd) = win::hwnd_of(overlay.window()) else {
-            return Timer::single_shot(WINDOW_RETRY, move || {
-                with_ui(|ui| {
-                    if let Some(overlay) = ui.overlay.borrow().as_ref() {
-                        ui.place_overlay(overlay, checks);
-                    }
-                })
-            });
-        };
-        let settings = self.settings.borrow().overlay.clone();
-        win::style_overlay(hwnd, settings.opacity);
-        let height = overlay.get_wanted_height() as f64 * settings.scale;
-        let dpi = win::anchor_overlay(hwnd, &settings, OVERLAY_WIDTH * settings.scale, height);
-        // The chosen size enlarges everything in the overlay, like a higher DPI.
-        set_scale(overlay.window(), dpi * settings.scale);
-        if checks > 0 {
-            Timer::single_shot(WINDOW_RETRY * 4, move || with_ui(|ui| ui.check_overlay(checks - 1)));
-        }
-    }
-
-    /// The window library may undo a size it did not choose itself, using the
-    /// scale factor of the monitor. Places the overlay again when that happened.
-    fn check_overlay(&self, checks: u8) {
-        let overlay = self.overlay.borrow();
-        let Some(overlay) = overlay.as_ref() else { return };
-        let Some((width, height)) = win::hwnd_of(overlay.window()).and_then(win::size_of) else { return };
-        let factor = overlay.window().scale_factor() as f64;
-        let differs = |actual: i32, wanted: f64| (actual as f64 - wanted * factor).abs() > 2.0;
-        if differs(width, OVERLAY_WIDTH) || differs(height, overlay.get_wanted_height() as f64) {
-            self.place_overlay(overlay, checks);
-        }
-    }
-
-    /// Follows the height of the content.
-    fn fit_overlay(&self) {
-        if let Some(overlay) = self.overlay.borrow().as_ref() {
-            if let Some(hwnd) = win::hwnd_of(overlay.window()) {
-                let factor = overlay.window().scale_factor() as f64;
-                let height = overlay.get_wanted_height() as f64;
-                win::resize_overlay(hwnd, &self.settings.borrow().overlay, height, factor);
-            }
-        }
+        panels::later(cx, move |p| p.show_overlay(content, &settings, anchor));
     }
 
     // -------------------------------------------------------- taskbar rings
 
-    /// Creates, updates or removes the rings on the taskbar.
-    fn show_rings(&self) {
-        let settings = self.settings.borrow().taskbar.clone();
-        let hidden = self.hidden_providers();
-        let rings = match self.overview.borrow().as_ref() {
+    /// Shows, updates or removes the rings on the taskbar.
+    fn show_rings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.taskbar.clone();
+        let list = match &self.overview {
             Some(overview) if settings.enabled => {
-                views::rings(overview, &hidden, &self.tokens_today.borrow(), Utc::now())
+                views::rings(overview, &self.hidden_providers(), &self.tokens_today, Utc::now())
             }
             _ => Vec::new(),
         };
-        if rings.is_empty() {
-            self.rings_check.stop();
-            taskbar::watch(false, request_place_rings);
-            self.hide_hint();
-            let window = self.rings.borrow_mut().take();
-            if let Some(window) = window {
-                let _ = window.hide();
+        let on = !list.is_empty();
+        if on != self.rings_check.is_some() {
+            self.rings_check = on.then(|| {
+                cx.spawn(async move |_, cx| loop {
+                    cx.background_executor().timer(RINGS_CHECK).await;
+                    panels::run(|p| p.place_rings());
+                })
+            });
+        }
+        panels::later(cx, move |p| p.show_rings(list, settings));
+    }
+
+    fn on_ring(&mut self, event: rings::Event, cx: &mut Context<Self>) {
+        match event {
+            rings::Event::Entered(id, center) => {
+                self.hovered = Some((id, center));
+                self.hint_delay = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(HINT_DELAY).await;
+                    let _ = this.update(cx, |ui, cx| ui.show_hint(cx));
+                }));
             }
-            return;
-        }
-        let created = self.rings.borrow().is_none();
-        if created {
-            CREATING_PANEL.set(true);
-            let window = self.create_rings();
-            CREATING_PANEL.set(false);
-            match window {
-                Ok(window) => *self.rings.borrow_mut() = Some(window),
-                Err(e) => return tracing::error!(error = %e, "taskbar rings not created"),
+            rings::Event::Left => {
+                self.hovered = None;
+                self.hint_delay = None;
+                panels::later(cx, |p| p.hide_hint());
             }
-        }
-        if let Some(window) = self.rings.borrow().as_ref() {
-            window.set_rings(views::model(rings));
-            if created {
-                if let Err(e) = window.show() {
-                    return tracing::error!(error = %e, "taskbar rings not shown");
-                }
-            }
-        }
-        if created {
-            taskbar::watch(true, request_place_rings);
-            self.rings_check.start(TimerMode::Repeated, RINGS_CHECK, || with_ui(|ui| ui.place_rings()));
-        }
-        self.place_rings();
-    }
-
-    fn create_rings(&self) -> Result<TaskbarWindow, PlatformError> {
-        let rings = TaskbarWindow::new()?;
-        // Out of sight until `place_rings` found the taskbar.
-        rings.window().set_position(slint::PhysicalPosition::new(-32_000, -32_000));
-        rings.set_dark(win::taskbar_is_dark());
-        rings.set_accent(win::taskbar_has_accent_color());
-        rings.on_length_changed(|| with_ui(|ui| ui.place_rings()));
-        rings.on_hovered(|id, on, center| with_ui(|ui| ui.on_ring_hovered(&id, on, center as f64)));
-        rings.global::<Actions>().on_open_provider(|id| with_ui(|ui| ui.open_provider(&id)));
-        Ok(rings)
-    }
-
-    /// Keeps the rings on the taskbar. Cheap when nothing changed.
-    fn place_rings(&self) {
-        // Windows may call this while the window is being replaced.
-        let Ok(rings) = self.rings.try_borrow() else { return };
-        let Some(rings) = rings.as_ref() else { return };
-        let Some(hwnd) = win::hwnd_of(rings.window()) else {
-            return Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.place_rings()));
-        };
-        if !taskbar::exists(hwnd) {
-            // The taskbar was closed and took the window along.
-            return self.replace_rings_soon();
-        }
-        let settings = self.settings.borrow().taskbar.clone();
-        let Some(bar) = taskbar::visible() else {
-            self.hide_hint();
-            return taskbar::hide(hwnd);
-        };
-        if self.rings_bar.replace(Some(bar.id())).is_some_and(|id| id != bar.id()) {
-            // The old window may have been left in the layer of a lifted taskbar.
-            return self.replace_rings_soon();
-        }
-        rings.set_vertical(bar.vertical);
-        rings.set_small(bar.small);
-        let (full, short) = (rings.get_full_length() as f64, rings.get_short_length() as f64);
-        let with_names = settings.show_names && !bar.vertical;
-        let Some((start, names)) = bar.find_room(with_names.then_some(full), short, settings.position) else {
-            self.hide_hint();
-            return taskbar::hide(hwnd);
-        };
-        rings.set_names(names);
-        bar.show(hwnd, start, if names { full } else { short });
-        set_scale(rings.window(), bar.factor);
-    }
-
-    /// Not at once, because the caller still uses the window.
-    fn replace_rings_soon(&self) {
-        if !self.rings_outdated.replace(true) {
-            Timer::single_shot(WINDOW_RETRY, || with_ui(|ui| ui.replace_rings()));
-        }
-    }
-
-    fn replace_rings(&self) {
-        self.hide_hint();
-        let window = self.rings.borrow_mut().take();
-        if let Some(window) = window {
-            let _ = window.hide();
-        }
-        self.rings_bar.set(None);
-        self.rings_outdated.set(false);
-        self.show_rings();
-    }
-
-    fn on_ring_hovered(&self, id: &str, on: bool, center: f64) {
-        if on {
-            *self.hovered.borrow_mut() = Some((id.to_string(), center));
-            self.hint_delay.start(TimerMode::SingleShot, HINT_DELAY, || with_ui(|ui| ui.show_hint()));
-        } else if self.hovered.borrow().as_ref().is_some_and(|(hovered, _)| hovered == id) {
-            self.hide_hint();
-        }
-    }
-
-    fn hide_hint(&self) {
-        self.hint_delay.stop();
-        *self.hovered.borrow_mut() = None;
-        let hint = self.hint.borrow_mut().take();
-        if let Some(hint) = hint {
-            let _ = hint.hide();
+            rings::Event::Clicked(id) => self.open_provider(&id, cx),
         }
     }
 
     /// Shows every limit of the provider under the pointer.
-    fn show_hint(&self) {
-        let Some((id, _)) = self.hovered.borrow().clone() else { return };
-        if self.hint.borrow().is_none() {
-            CREATING_PANEL.set(true);
-            let hint = HintWindow::new();
-            CREATING_PANEL.set(false);
-            match hint {
-                Ok(hint) => {
-                    hint.window().set_position(slint::PhysicalPosition::new(-32_000, -32_000));
-                    hint.set_dark(self.is_dark());
-                    *self.hint.borrow_mut() = Some(hint);
-                }
-                Err(e) => return tracing::error!(error = %e, "info box not created"),
-            }
-        }
-        let hint = self.hint.borrow();
-        let Some(hint) = hint.as_ref() else { return };
-        let overview = self.overview.borrow();
-        let Some(block) = overview.as_ref().and_then(|o| o.providers.iter().find(|p| p.provider_id == id)) else {
-            return;
-        };
-        hint.set_name(block.provider_name.as_str().into());
-        let (today, pace) = (self.tokens_today.borrow().get(&id).copied(), self.pace.borrow().get(&id).copied());
-        hint.set_lines(views::model(views::hint(block, today, pace, Utc::now())));
-        if let Err(e) = hint.show() {
-            return tracing::error!(error = %e, "info box not shown");
-        }
-        self.place_hint(hint);
-    }
-
-    fn place_hint(&self, hint: &HintWindow) {
-        let Some(hwnd) = win::hwnd_of(hint.window()) else {
-            return Timer::single_shot(WINDOW_RETRY, || {
-                with_ui(|ui| {
-                    if let Some(hint) = ui.hint.borrow().as_ref() {
-                        ui.place_hint(hint);
-                    }
-                })
-            });
-        };
-        let rings = self.rings.borrow().as_ref().and_then(|r| win::hwnd_of(r.window()));
-        let hovered = self.hovered.borrow().clone();
-        let (Some(rings), Some((_, center)), Some(bar)) = (rings, hovered, taskbar::visible()) else { return };
-        win::style_panel(hwnd);
-        win::round_corners(hwnd);
-        let size = (hint.get_wanted_width() as f64, hint.get_wanted_height() as f64);
-        bar.show_hint(hwnd, rings, center, size);
-        set_scale(hint.window(), bar.factor);
-        // What was drawn before the window had its size and place may be lost.
-        hint.window().request_redraw();
+    fn show_hint(&self, cx: &App) {
+        let (Some((id, center)), Some(overview)) = (&self.hovered, &self.overview) else { return };
+        let Some(block) = overview.providers.iter().find(|p| p.provider_id == *id) else { return };
+        let (today, pace) = (self.tokens_today.get(id).copied(), self.pace.get(id).copied());
+        let lines = views::hint(block, today, pace, Utc::now());
+        let (name, dark, center) = (block.provider_name.clone(), self.is_dark(), *center);
+        panels::later(cx, move |p| p.show_hint(&name, &lines, dark, center));
     }
 
     // ------------------------------------------------------------ dashboard
 
-    fn open_main(self: &Rc<Self>, page: Option<Page>) {
-        let created = self.main.borrow().is_none();
-        if created {
-            match self.create_main() {
-                Ok(main) => *self.main.borrow_mut() = Some(main),
-                Err(e) => return win::error_box(&format!("The dashboard could not be opened: {e}")),
+    fn open_main(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+        if self.opening || self.window.is_some() {
+            if let Some(page) = page {
+                self.go_to(page, cx);
             }
-            self.go_to(page.unwrap_or(Page::Dashboard));
-        } else if let Some(page) = page {
-            self.go_to(page);
-        }
-        let main = self.main.borrow();
-        let Some(main) = main.as_ref() else { return };
-        if let Err(e) = main.show() {
-            return tracing::error!(error = %e, "dashboard not shown");
-        }
-        main.window().set_minimized(false);
-        self.focus_main(main, created);
-    }
-
-    fn focus_main(&self, main: &MainWindow, created: bool) {
-        match win::hwnd_of(main.window()) {
-            Some(hwnd) => {
-                if created {
-                    win::center(hwnd);
-                }
-                win::set_dark_title_bar(hwnd, main.get_dark());
-                win::bring_to_front(hwnd);
+            if let Some(window) = self.window {
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
             }
-            None => Timer::single_shot(WINDOW_RETRY, move || {
-                with_ui(|ui| {
-                    if let Some(main) = ui.main.borrow().as_ref() {
-                        ui.focus_main(main, created);
-                    }
-                })
-            }),
+            return;
         }
-    }
-
-    fn close_main(&self) {
-        self.visit.set(self.visit.get() + 1);
-        *self.data.borrow_mut() = None;
-        *self.view.borrow_mut() = ViewState::default();
-        if let Some(main) = self.main.borrow_mut().take() {
-            let _ = main.hide();
-        }
-    }
-
-    fn create_main(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
-        let main = MainWindow::new()?;
-        main.set_dark(self.is_dark());
-        main.window().on_close_requested(|| {
-            with_ui(|ui| {
-                if ui.settings.borrow().close_to_tray {
-                    // The window cannot be dropped inside its own callback.
-                    Timer::single_shot(Duration::ZERO, || with_ui(|ui| ui.close_main()));
+        self.opening = true;
+        self.go_to(page.unwrap_or(Page::Dashboard), cx);
+        let ui = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let opened = open_window(ui.clone(), cx).await;
+            let failed = opened.as_ref().err().map(|e| format!("The dashboard could not be opened: {e:#}"));
+            ui.update(cx, |ui, cx| {
+                ui.opening = false;
+                if let Ok((window, handle)) = opened {
+                    (ui.window, ui.handle) = (Some(window), handle);
+                    ui.apply_theme(cx);
                 } else {
-                    let _ = slint::quit_event_loop();
+                    ui.close_main(cx);
                 }
             });
-            CloseRequestResponse::HideWindow
-        });
-
-        let actions = main.global::<Actions>();
-        actions.on_open_provider(|id| with_ui(|ui| ui.open_provider(&id)));
-        actions.on_turn_page(|table, step| with_ui(|ui| ui.turn_page(&table, step)));
-        actions.on_row_clicked(|table, key| with_ui(|ui| ui.on_row_clicked(&table, &key)));
-        actions.on_row_action(|_, key| with_ui(|ui| ui.remove_price(&key)));
-        actions.on_set_on(|id, on| with_ui(|ui| ui.on_change(&id, Change::On(on))));
-        actions.on_set_value(|id, value| with_ui(|ui| ui.on_change(&id, Change::Value(value))));
-        actions.on_set_text(|id, text| with_ui(|ui| ui.on_change(&id, Change::Text(text.into()))));
-        actions.on_set_choice(|id, index| with_ui(|ui| ui.on_change(&id, Change::Choice(index.max(0) as usize))));
-        actions.on_remove(|id| with_ui(|ui| ui.remove_alert(&id)));
-        actions.on_run(|id| with_ui(|ui| ui.on_button(&id)));
-
-        let app = main.global::<App>();
-        app.set_version(aim_core::APP_VERSION.into());
-        app.set_author(env!("CARGO_PKG_AUTHORS").into());
-        app.set_opencode_range(self.view.borrow().opencode_range as i32);
-        app.set_analytics_days(self.view.borrow().analytics_days as i32);
-        app.set_analytics_bucket(self.view.borrow().analytics_bucket as i32);
-        app.on_navigate(|page| with_ui(|ui| ui.go_to(page)));
-        app.on_collect(|| with_ui(|ui| ui.collect(None)));
-        app.on_toggle_overlay(|| with_ui(|ui| ui.toggle_overlay()));
-        app.on_get_update(|| win::open(aim_core::updates::DOWNLOAD_PAGE));
-        app.on_opencode_range_chosen(|i| {
-            with_ui(|ui| {
-                ui.app(|app| app.set_opencode_range(i));
-                ui.choose(|v| {
-                    v.opencode_range = i.max(0) as usize;
-                    v.pages.clear();
-                })
-            })
-        });
-        app.on_models_search(|text| with_ui(|ui| ui.filter("models", |v| v.model_search = text.trim().to_lowercase())));
-        app.on_models_provider(|i| {
-            with_ui(|ui| ui.filter("models", |v| v.model_provider = picked(&v.model_providers, i)))
-        });
-        app.on_models_sort(|i| with_ui(|ui| ui.filter("models", |v| v.model_sort = i.max(0) as usize)));
-        app.on_analytics_days_chosen(|i| with_ui(|ui| ui.choose(|v| v.analytics_days = i.max(0) as usize)));
-        app.on_analytics_bucket_chosen(|i| with_ui(|ui| ui.choose(|v| v.analytics_bucket = i.max(0) as usize)));
-        app.on_analytics_provider(|i| {
-            with_ui(|ui| ui.choose(|v| v.analytics_provider = picked(&v.analytics_providers, i).map(|p| p.0)))
-        });
-        app.on_sessions_tool(|i| {
-            with_ui(|ui| {
-                ui.choose(|v| {
-                    v.session_tool = picked(&v.session_tools, i).map(|t| t.0);
-                    v.session = None;
-                    v.pages.clear();
-                })
-            })
-        });
-        app.on_close_session(|| with_ui(|ui| ui.choose(|v| v.session = None)));
-        app.on_add_threshold(|share| with_ui(|ui| ui.add_threshold(share)));
-        app.on_mark_read(|| {
-            with_ui(|ui| ui.change(|s| backend::mark_notifications_read(s).map(|()| "All notifications marked as read".into())))
-        });
-        app.on_open_section(|i| {
-            with_ui(|ui| {
-                ui.view.borrow_mut().section = i;
-                ui.go_to(Page::Settings);
-            })
-        });
-        app.on_add_price(|pattern, provider, input, output, write, read| {
-            let rates = [input, output, write, read].map(|t| parse_rate(&t));
-            let mut added = false;
-            with_ui(|ui| added = ui.add_price(pattern.trim(), provider.trim(), rates));
-            added
-        });
-        app.on_collect_provider(|| {
-            with_ui(|ui| {
-                let id = ui.view.borrow().provider.clone();
-                ui.collect(Some(id));
-            })
-        });
-        app.on_save_secret(|secret| {
-            with_ui(|ui| {
-                let id = ui.view.borrow().provider.clone();
-                ui.change(move |s| backend::set_provider_secret(s, id, secret.into()).map(|()| "Key stored".into()));
-            })
-        });
-        app.on_clear_secret(|| {
-            with_ui(|ui| {
-                let id = ui.view.borrow().provider.clone();
-                ui.change(move |s| backend::clear_provider_secret(s, id).map(|()| "Key removed".into()));
-            })
-        });
-        app.on_show_snippet(|| {
-            with_ui(|ui| {
-                ui.view.borrow_mut().snippet = backend::get_claude_bridge_snippet(&ui.state);
-                ui.render();
-            })
-        });
-        app.on_open_docs(|| {
-            with_ui(|ui| {
-                if let Some((PageData::Provider(detail), _)) = ui.data.borrow().as_ref() {
-                    if let Some(url) = &detail.info.docs_url {
-                        win::open(url);
-                    }
-                }
-            })
-        });
-        Ok(main)
-    }
-
-    fn app(&self, action: impl FnOnce(&App)) {
-        if let Some(main) = self.main.borrow().as_ref() {
-            action(&main.global::<App>());
-        }
-    }
-
-    fn go_to(&self, page: Page) {
-        {
-            let mut view = self.view.borrow_mut();
-            // Filter lists start at "all" again when their page is opened.
-            *view = ViewState {
-                page,
-                provider: std::mem::take(&mut view.provider),
-                section: view.section,
-                opencode_range: view.opencode_range,
-                analytics_days: view.analytics_days,
-                analytics_bucket: view.analytics_bucket,
-                ..Default::default()
-            };
-        }
-        self.visit.set(self.visit.get() + 1);
-        *self.data.borrow_mut() = None;
-        if let Some(main) = self.main.borrow().as_ref() {
-            let app = main.global::<App>();
-            app.set_loaded(false);
-            app.set_settings_section(self.view.borrow().section);
-            if page == Page::Provider {
-                main.global::<Views>().set_provider(ProviderView::default());
-                main.global::<Views>().set_provider_fields(views::model(Vec::new()));
+            if let Some(message) = failed {
+                win::error_box(&message);
             }
-            app.set_page(page);
-        }
-        self.reload();
+        })
+        .detach();
     }
 
-    fn open_provider(self: &Rc<Self>, id: &str) {
+    /// The user closed the window.
+    fn on_closed(&mut self, cx: &mut Context<Self>) {
+        self.close_main(cx);
+        if !self.settings.close_to_tray {
+            self.quit(cx);
+        }
+    }
+
+    fn close_main(&mut self, cx: &mut Context<Self>) {
+        (self.window, self.handle) = (None, None);
+        self.visit += 1;
+        (self.data, self.shown) = (None, None);
+        self.view = ViewState::default();
+        self.forget_typed();
+        // Gives the memory of the graphics card back once the window is gone.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let done = this.update(cx, |ui, cx| {
+                if ui.opening || ui.window.is_some() || cx.graphical_environment().is_none() {
+                    return true;
+                }
+                let closed = cx.windows().is_empty();
+                if closed {
+                    cx.request_windowing(WindowingRequest::Headless).detach();
+                }
+                closed
+            });
+            if done.unwrap_or(true) {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn forget_typed(&mut self) {
+        self.secret.clear();
+        self.price = Default::default();
+        self.new_warning = 80;
+    }
+
+    fn go_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        let old = std::mem::take(&mut self.view);
+        // Filter lists start at "all" again when their page is opened.
+        self.view = ViewState {
+            page,
+            provider: old.provider,
+            section: old.section,
+            opencode_tab: old.opencode_tab,
+            opencode_range: old.opencode_range,
+            analytics_days: old.analytics_days,
+            analytics_bucket: old.analytics_bucket,
+            ..Default::default()
+        };
+        self.forget_typed();
+        self.visit += 1;
+        (self.data, self.shown) = (None, None);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn open_provider(&mut self, id: &str, cx: &mut Context<Self>) {
         // Usage lists contain providers without an integration of their own.
         let known = aim_core::engine::provider_names().contains_key(id);
         if known {
-            self.view.borrow_mut().provider = id.into();
+            self.view.provider = id.into();
         }
-        self.open_main(Some(if known { Page::Provider } else { Page::Providers }));
+        self.open_main(Some(if known { Page::Provider } else { Page::Providers }), cx);
     }
 
     /// Changes a choice that needs other data.
-    fn choose(&self, change: impl FnOnce(&mut ViewState)) {
-        change(&mut self.view.borrow_mut());
-        self.reload();
+    fn choose(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ViewState)) {
+        change(&mut self.view);
+        self.reload(cx);
+        cx.notify();
     }
 
     /// Changes a choice that only affects how loaded data is shown.
-    fn filter(&self, table: &str, change: impl FnOnce(&mut ViewState)) {
-        {
-            let mut view = self.view.borrow_mut();
-            change(&mut view);
-            view.pages.remove(table);
-        }
-        self.render();
+    fn filter(&mut self, table: &str, cx: &mut Context<Self>, change: impl FnOnce(&mut ViewState)) {
+        change(&mut self.view);
+        self.view.pages.remove(table);
+        self.rebuild(cx);
     }
 
-    fn turn_page(&self, table: &str, step: i32) {
-        {
-            let mut view = self.view.borrow_mut();
-            let page = view.pages.entry(table.into()).or_default();
-            *page = page.saturating_add_signed(step as isize);
-        }
-        self.render();
+    fn turn_page(&mut self, table: &str, step: i32, cx: &mut Context<Self>) {
+        let page = self.view.pages.entry(table.into()).or_default();
+        *page = page.saturating_add_signed(step as isize);
+        self.rebuild(cx);
     }
 
-    fn on_row_clicked(self: &Rc<Self>, table: &str, key: &str) {
+    fn on_row_clicked(&mut self, table: &str, key: &str, cx: &mut Context<Self>) {
         match table {
-            "oc-providers" => self.open_provider(key),
-            "sessions" => self.choose(|v| v.session = Some(key.into())),
+            "oc-providers" => self.open_provider(key, cx),
+            "models" => self.choose(cx, |v| v.model = Some(key.into())),
+            "sessions" => {
+                self.choose(cx, |v| v.session = Some(key.into()));
+                // The details are above the list.
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            }
             _ => {}
         }
     }
@@ -968,126 +745,85 @@ impl Ui {
     // ----------------------------------------------------------------- data
 
     /// Reads the data of the current page again.
-    fn reload(&self) {
-        match self.main.borrow().as_ref() {
-            Some(main) if !main.window().is_minimized() => {}
-            _ => return,
-        }
-        if self.loading.replace(true) {
-            self.reload_again.set(true);
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.window.is_none() && !self.opening {
             return;
         }
-        let visit = self.visit.get();
-        let load = loader(&self.view.borrow());
-        self.query(load, move |ui, result| {
-            ui.loading.set(false);
-            let current = ui.visit.get() == visit;
+        self.reload_missed = self.handle.is_some_and(win::is_minimized);
+        if self.reload_missed {
+            return;
+        }
+        if std::mem::replace(&mut self.loading, true) {
+            self.reload_again = true;
+            return;
+        }
+        let visit = self.visit;
+        self.query(loader(&self.view), move |ui, result, cx| {
+            ui.loading = false;
+            let current = ui.visit == visit;
             if current {
                 match result {
                     Ok(data) => {
-                        *ui.data.borrow_mut() = Some(data);
-                        ui.render();
+                        ui.data = Some(data);
+                        ui.rebuild(cx);
                     }
-                    Err(e) => ui.show_notice(&format!("The data could not be read: {e}"), Tone::Danger),
+                    Err(e) => ui.show_notice(&format!("The data could not be read: {e}"), Tone::Danger, cx),
                 }
             }
-            if ui.reload_again.take() || !current {
-                ui.reload();
+            if std::mem::take(&mut ui.reload_again) || !current {
+                ui.reload(cx);
             }
         });
+        cx.notify();
     }
 
-    /// Shows the loaded data with the current choices.
-    fn render(&self) {
-        let main = self.main.borrow();
-        let data = self.data.borrow();
-        let (Some(main), Some((data, status))) = (main.as_ref(), data.as_ref()) else { return };
-        let app = main.global::<App>();
-        let out = main.global::<Views>();
-        let ctx = self.context();
-        let mut view = self.view.borrow_mut();
-        let view = &mut *view;
-
-        match data {
-            PageData::Dashboard(d) => out.set_dashboard(views::dashboard(&d.0, &d.1, &d.2, status, ctx)),
-            PageData::Providers(list) => out.set_providers(views::provider_cards(list, ctx)),
-            PageData::Provider(d) => {
-                out.set_provider(views::provider(d, &view.snippet, ctx));
-                if view.fields_of != d.info.provider_id {
-                    view.fields_of = d.info.provider_id.clone();
-                    out.set_provider_fields(views::model(settings::provider_fields(&d.info)));
-                }
-            }
-            PageData::OpenCode(o) => out.set_opencode(views::opencode(o, &view.pages, ctx)),
+    /// Prepares the loaded data for drawing, with the current choices.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Ui { data, view, settings, shown, .. } = self;
+        let Some((data, status)) = data.as_ref() else { return };
+        let ctx = views::Context { now: Utc::now(), estimates: settings.show_cost_estimates };
+        *shown = Some(match data {
+            PageData::Dashboard(d) => PageView::Dashboard(views::dashboard(&d.0, &d.1, &d.2, status, ctx)),
+            PageData::Providers(list) => PageView::Providers(views::provider_cards(list, ctx)),
+            PageData::Provider(d) => PageView::Provider(Box::new(views::provider(d, &view.snippet, ctx))),
+            PageData::OpenCode(o) => PageView::OpenCode(views::opencode(o, &view.pages, ctx)),
             PageData::Models(list) => {
-                let mut providers: Vec<String> = list.iter().map(|m| m.provider_id.clone()).collect();
-                providers.sort();
-                providers.dedup();
-                if view.model_providers != providers {
-                    app.set_model_providers(options("All providers", providers.iter()));
-                    view.model_providers = providers;
-                }
-                out.set_models(views::models(&filter_models(list, view), &view.pages, ctx));
+                view.model_providers = list.iter().map(|m| m.provider_id.clone()).collect();
+                view.model_providers.sort();
+                view.model_providers.dedup();
+                PageView::Models(views::models(&filter_models(list, view), &view.pages, ctx, view.model.as_deref()))
             }
             PageData::Analytics(a, providers) => {
-                let known: Vec<(String, String)> =
+                view.analytics_providers =
                     providers.iter().map(|p| (p.provider_id.clone(), p.display_name.clone())).collect();
-                if view.analytics_providers != known {
-                    app.set_analytics_providers(options("All providers", known.iter().map(|p| &p.1)));
-                    view.analytics_providers = known;
-                }
-                out.set_analytics(views::analytics(a, BUCKETS[view.analytics_bucket], &view.pages, ctx));
+                PageView::Analytics(views::analytics(a, BUCKETS[view.analytics_bucket], &view.pages, ctx))
             }
             PageData::Sessions { shown, all, detail } => {
-                let mut tools: Vec<(String, String)> =
-                    all.iter().map(|s| (s.tool_id.clone(), s.tool_name.clone())).collect();
-                tools.sort_by(|a, b| a.1.cmp(&b.1));
-                tools.dedup();
-                if view.session_tools != tools {
-                    app.set_session_tools(options("All tools", tools.iter().map(|t| &t.1)));
-                    view.session_tools = tools;
-                }
-                out.set_sessions(views::sessions(shown, detail.as_deref(), &view.pages, ctx));
+                view.session_tools = all.iter().map(|s| (s.tool_id.clone(), s.tool_name.clone())).collect();
+                view.session_tools.sort_by(|a, b| a.1.cmp(&b.1));
+                view.session_tools.dedup();
+                PageView::Sessions(views::sessions(shown, detail.as_deref(), &view.pages, ctx))
             }
             PageData::Alerts { rules, history } => {
                 let (thresholds, events) = settings::alert_rows(rules);
                 let history = views::notification_table(history, &view.pages);
-                out.set_alerts(AlertsView { thresholds, events, history });
+                PageView::Alerts(AlertsView { thresholds, events, history })
             }
             PageData::Settings(extra) => {
-                out.set_settings(settings::section(view.section, &self.settings.borrow(), status, extra, &view.pages));
+                PageView::Settings(settings::section(view.section, settings, status, extra, &view.pages))
             }
-        }
-        app.set_loaded(true);
-        app.set_overlay_visible(self.settings.borrow().overlay.enabled);
-        app.set_monitor_text(
-            format!(
-                "{} providers active\nChecked every {}",
-                status.providers_active,
-                f::countdown(status.refresh_interval_secs as i64).trim_end_matches(" 0m")
-            )
-            .into(),
-        );
-        app.set_sync_text(match &status.last_run_at {
-            Some(ts) => format!("Last collected {}", f::relative(Some(ts), ctx.now)).into(),
-            None => "Waiting for the first collection".into(),
         });
-        drop((app, out));
-        self.show_update();
-        self.show_collecting();
+        let every = f::countdown(status.refresh_interval_secs as i64);
+        let active = views::plural(status.providers_active as i64, "provider");
+        let every = every.trim_end_matches(" 0m");
+        let last = status.last_run_at.as_ref().map(|at| format!("Last collected {}", f::relative(Some(at), ctx.now)));
+        self.monitor_text = format!("{active} active, checked every {every}");
+        self.sync_text = last.unwrap_or_else(|| "Waiting for the first collection".into());
     }
 
-    fn show_collecting(&self) {
-        let collecting = self.state.single_flight.is_running();
-        self.app(|app| {
-            app.set_collecting(collecting);
-            if collecting {
-                app.set_sync_text("Collecting data from your AI tools…".into());
-            }
-        });
-        if let Some(overlay) = self.overlay.borrow().as_ref() {
-            overlay.set_collecting(collecting);
-        }
+    fn collecting(&self) -> bool {
+        self.state.single_flight.is_running()
     }
 
     fn collect(&self, provider: Option<String>) {
@@ -1095,24 +831,29 @@ impl Ui {
         std::thread::spawn(move || {
             if let Err(e) = run_collection(&state, "manual", provider.as_deref()) {
                 let message = format!("The collection failed: {e}");
-                let _ = slint::invoke_from_event_loop(move || with_ui(|ui| ui.show_notice(&message, Tone::Danger)));
+                post(move |ui, cx| ui.show_notice(&message, Tone::Danger, cx));
             }
         });
     }
 
-    fn show_notice(&self, message: &str, tone: Tone) {
-        self.app(|app| app.set_notice(views::tag(message, tone)));
-        self.notice.start(TimerMode::SingleShot, Duration::from_secs(8), || {
-            with_ui(|ui| ui.app(|app| app.set_notice(Tag::default())))
-        });
+    fn show_notice(&mut self, message: &str, tone: Tone, cx: &mut Context<Self>) {
+        self.notice = views::tag(message, tone);
+        self.notice_time = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE_TIME).await;
+            let _ = this.update(cx, |ui, cx| {
+                ui.notice = Tag::default();
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     // -------------------------------------------------------------- changes
 
-    fn on_change(self: &Rc<Self>, id: &str, change: Change) {
+    fn on_change(&mut self, id: &str, change: Change, cx: &mut Context<Self>) {
         if let Some(rule) = id.strip_prefix("alert:") {
             if let Change::On(on) = change {
-                self.switch_alert(rule, on);
+                self.switch_alert(rule, on, cx);
             }
             return;
         }
@@ -1121,148 +862,138 @@ impl Ui {
         }
         if let ("autostart", Change::On(on)) = (id, &change) {
             if let Err(e) = win::set_autostart(*on) {
-                self.show_notice(&format!("Start with Windows could not be changed: {e}"), Tone::Danger);
+                self.show_notice(&format!("Start with Windows could not be changed: {e}"), Tone::Danger, cx);
             }
-            self.settings.borrow_mut().start_with_windows = win::autostart_enabled();
-            self.show_tray();
-            self.save_soon();
-            return self.reload();
+            self.settings.start_with_windows = win::autostart_enabled();
+            self.show_tray(cx);
+            self.save_soon(cx);
+            return self.reload(cx);
         }
 
-        if !settings::apply(&mut self.settings.borrow_mut(), id, &change) {
+        if !settings::apply(&mut self.settings, id, &change) {
             return tracing::warn!(id, ?change, "unknown setting");
         }
-        self.save_soon();
-        self.apply_theme();
-        self.show_tray();
-        let enabled = self.settings.borrow().overlay.enabled;
-        self.app(|app| app.set_overlay_visible(enabled));
+        self.save_soon(cx);
+        self.apply_theme(cx);
+        self.show_tray(cx);
         match id {
             // Content changed: the overlay keeps its place and fits itself.
-            "compact" | "resets" | "bars" | "most-room" => self.show_overlay(false),
-            "overlay" | "topmost" | "anchor" | "monitor" | "opacity" | "scale" => self.show_overlay(true),
-            "rings" | "ring-names" | "ring-position" => self.show_rings(),
-            "updates" => self.show_update(),
+            "compact" | "resets" | "bars" | "most-room" => self.show_overlay(false, cx),
+            "overlay" | "topmost" | "anchor" | "monitor" | "opacity" | "scale" => self.show_overlay(true, cx),
+            "rings" | "ring-names" | "ring-position" => self.show_rings(cx),
             "shortcut" => {
-                let keys = self.settings.borrow().overlay.shortcut;
-                if !win::set_shortcut(keys, request_toggle_overlay) {
-                    self.show_notice("Another app already uses these keys. Choose different ones.", Tone::Danger);
+                if !win::set_shortcut(self.settings.overlay.shortcut, request_toggle_overlay) {
+                    self.show_notice("Another app already uses these keys. Choose different ones.", Tone::Danger, cx);
                 }
             }
             _ if id.starts_with("show:") || id.starts_with("provider:") => {
-                self.show_overlay(false);
-                self.show_rings();
+                self.show_overlay(false, cx);
+                self.show_rings(cx);
             }
             _ => {}
         }
-        // Switches show the stored value, so they get the new one. Number and
-        // text fields already show what was typed.
-        if let Change::On(on) = change {
-            self.show_switch(id, on);
-        }
-    }
-
-    /// Updates the switch rows in place, which keeps the other fields intact.
-    fn show_switch(&self, id: &str, on: bool) {
-        use slint::Model;
-        let main = self.main.borrow();
-        let Some(main) = main.as_ref() else { return };
-        let out = main.global::<Views>();
-        let update = |cards: slint::ModelRc<SettingCard>| {
-            for card in cards.iter() {
-                for i in 0..card.rows.row_count() {
-                    if let Some(mut row) = card.rows.row_data(i).filter(|r| r.id == id) {
-                        row.on = on;
-                        card.rows.set_row_data(i, row);
-                    }
-                }
-            }
-        };
-        let view = out.get_settings();
-        update(view.left);
-        update(view.right);
-        let cards = out.get_providers();
-        for i in 0..cards.row_count() {
-            if let Some(mut card) = cards.row_data(i).filter(|c| id.strip_prefix("provider:") == Some(&c.id)) {
-                card.enabled = on;
-                cards.set_row_data(i, card);
+        // The list of providers has a copy of its switches.
+        if let (Some((PageData::Providers(list), _)), Change::On(on)) = (&mut self.data, &change) {
+            let provider = id.strip_prefix("provider:");
+            for info in list.iter_mut().filter(|info| Some(info.provider_id.as_str()) == provider) {
+                info.enabled = *on;
             }
         }
+        self.rebuild(cx);
     }
 
     /// Writes the settings shortly after the last change.
-    fn save_soon(&self) {
-        self.save.start(TimerMode::SingleShot, Duration::from_millis(400), || with_ui(|ui| ui.save_settings()));
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        self.save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |ui, _| {
+                ui.save = None;
+                ui.save_settings();
+            });
+        }));
     }
 
     fn save_settings(&self) {
-        let settings = self.settings.borrow().clone();
+        let settings = self.settings.clone();
         self.query(
             move |state| state.lock_db().and_then(|db| settings.save(&db)).map_err(|e| e.to_string()),
-            |ui, result| {
+            |ui, result, cx| {
                 if let Err(e) = result {
-                    ui.show_notice(&format!("The settings could not be saved: {e}"), Tone::Danger);
+                    ui.show_notice(&format!("The settings could not be saved: {e}"), Tone::Danger, cx);
                 }
             },
         );
     }
 
-    /// Used on exit, when a change may still wait to be written.
-    fn save_now(&self) {
-        if self.save.running() {
-            if let Ok(db) = self.state.lock_db() {
-                let _ = self.settings.borrow().save(&db);
-            }
-        }
-    }
-
     fn save_provider_field(&self, key: &str, value: &str) {
-        let data = self.data.borrow();
-        let Some((PageData::Provider(detail), _)) = data.as_ref() else { return };
+        let Some((PageData::Provider(detail), _)) = &self.data else { return };
         let id = detail.info.provider_id.clone();
         let (key, value) = (key.to_string(), value.trim().to_string());
-        self.change(move |state| {
-            backend::set_provider_field(state, &id, &key, &value).map(|()| "Saved".into())
-        });
+        self.change(move |state| backend::set_provider_field(state, &id, &key, &value).map(|()| "Saved".into()));
     }
 
-    fn alert_rule(&self, id: &str) -> Option<AlertConfigRow> {
-        match self.data.borrow().as_ref() {
-            Some((PageData::Alerts { rules, .. }, _)) => rules.iter().find(|r| r.id == id).cloned(),
+    fn store_secret(&mut self, cx: &mut Context<Self>) {
+        let (id, secret) = (self.view.provider.clone(), std::mem::take(&mut self.secret));
+        self.change(move |s| backend::set_provider_secret(s, id, secret).map(|()| "Key stored".into()));
+        cx.notify();
+    }
+
+    fn clear_secret(&mut self, _: &mut Context<Self>) {
+        let id = self.view.provider.clone();
+        self.change(move |s| backend::clear_provider_secret(s, id).map(|()| "Key removed".into()));
+    }
+
+    fn show_snippet(&mut self, cx: &mut Context<Self>) {
+        self.view.snippet = backend::get_claude_bridge_snippet(&self.state);
+        self.rebuild(cx);
+    }
+
+    fn mark_read(&mut self, _: &mut Context<Self>) {
+        self.change(|s| backend::mark_notifications_read(s).map(|()| "All notifications marked as read".into()));
+    }
+
+    fn alert_rule(&mut self, id: &str) -> Option<&mut AlertConfigRow> {
+        match &mut self.data {
+            Some((PageData::Alerts { rules, .. }, _)) => rules.iter_mut().find(|r| r.id == id),
             _ => None,
         }
     }
 
-    fn switch_alert(&self, id: &str, on: bool) {
-        let Some(mut rule) = self.alert_rule(id) else { return };
+    fn switch_alert(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        let Some(rule) = self.alert_rule(id) else { return };
         rule.enabled = on;
-        self.query(move |state| backend::save_alert_config(state, rule), |ui, result| {
-            if let Err(e) = result {
-                ui.show_notice(&format!("The alert could not be changed: {e}"), Tone::Danger);
-            }
-            ui.reload();
-        });
+        let rule = rule.clone();
+        self.rebuild(cx);
+        self.query(
+            move |state| backend::save_alert_config(state, rule),
+            |ui, result, cx| {
+                if let Err(e) = result {
+                    ui.show_notice(&format!("The alert could not be changed: {e}"), Tone::Danger, cx);
+                }
+                ui.reload(cx);
+            },
+        );
     }
 
-    fn remove_alert(&self, id: &str) {
-        let Some(rule) = id.strip_prefix("alert:").and_then(|id| self.alert_rule(id)) else { return };
+    fn remove_alert(&mut self, id: &str, _: &mut Context<Self>) {
+        let Some(rule) = id.strip_prefix("alert:").and_then(|id| self.alert_rule(id)).cloned() else { return };
         let label = f::percent(rule.threshold);
         self.change(move |s| backend::delete_alert_config(s, rule.id).map(|()| format!("Warning at {label} removed")));
     }
 
-    fn add_threshold(&self, share: i32) {
-        let id = format!("threshold-{share}");
-        let exists = match self.data.borrow().as_ref() {
+    fn add_threshold(&mut self, cx: &mut Context<Self>) {
+        let share = self.new_warning;
+        let exists = match &self.data {
             Some((PageData::Alerts { rules, .. }, _)) => {
                 rules.iter().any(|r| r.kind == AlertKind::Threshold.as_str() && r.threshold == Some(share as f64))
             }
             _ => false,
         };
         if exists {
-            return self.show_notice(&format!("There already is a warning at {share}%"), Tone::Warn);
+            return self.show_notice(&format!("There already is a warning at {share}%"), Tone::Warn, cx);
         }
         let rule = AlertConfigRow {
-            id,
+            id: format!("threshold-{share}"),
             provider_id: None,
             kind: AlertKind::Threshold.as_str().into(),
             threshold: Some(share as f64),
@@ -1272,16 +1003,15 @@ impl Ui {
         self.change(move |s| backend::save_alert_config(s, rule).map(|()| format!("Warning at {share}% added")));
     }
 
-    fn add_price(&self, pattern: &str, provider: &str, rates: [Option<f64>; 4]) -> bool {
-        let [Some(input), Some(output), Some(write), Some(read)] = rates else {
-            self.show_notice("Prices must be numbers of 0 or more, for example 2.5", Tone::Danger);
-            return false;
-        };
+    fn add_price(&mut self, cx: &mut Context<Self>) {
+        let [pattern, provider, rates @ ..] = &self.price;
         let (pattern, provider) = (pattern.trim(), provider.trim());
         if pattern.is_empty() {
-            self.show_notice("Enter the name of the model, or a part of it", Tone::Danger);
-            return false;
+            return self.show_notice("Enter the name of the model, or a part of it", Tone::Danger, cx);
         }
+        let [Some(input), Some(output), Some(write), Some(read)] = rates.each_ref().map(|text| parse_rate(text)) else {
+            return self.show_notice("Prices must be numbers of 0 or more, for example 2.5", Tone::Danger, cx);
+        };
         let price = PriceRow {
             id: 0,
             provider_id: if provider.is_empty() { "*".into() } else { provider.into() },
@@ -1298,22 +1028,23 @@ impl Ui {
             let done = format!("Price for {} added, and past costs calculated again", price.model_pattern);
             backend::save_price(s, price).map(|()| done)
         });
-        true
+        self.price = Default::default();
+        cx.notify();
     }
 
-    fn remove_price(&self, key: &str) {
+    fn remove_price(&mut self, key: &str, _: &mut Context<Self>) {
         let Ok(id) = key.parse::<i64>() else { return };
         self.change(move |s| {
             backend::delete_price(s, id).map(|()| "Price removed, and past costs calculated again".into())
         });
     }
 
-    fn on_button(&self, id: &str) {
+    fn on_button(&mut self, id: &str, cx: &mut Context<Self>) {
         match id {
             "open-folder" => win::open(&self.state.env.app_data_dir().display().to_string()),
             "open-log" => match &self.state.log_path {
                 Some(path) => win::open(&path.display().to_string()),
-                None => self.show_notice("There is no log file", Tone::Warn),
+                None => self.show_notice("There is no log file", Tone::Warn, cx),
             },
             "backup" => self.change(|s| backend::backup_database(s).map(|path| format!("Backup saved: {path}"))),
             "export-json" => self.change(|s| backend::export_data(s, "json").map(|path| format!("Exported: {path}"))),
@@ -1322,20 +1053,20 @@ impl Ui {
                 // The dialog blocks its thread until a file is chosen.
                 std::thread::spawn(|| {
                     if let Some(path) = win::pick_database() {
-                        let _ = slint::invoke_from_event_loop(move || with_ui(|ui| ui.restore(path)));
+                        post(move |ui, _| ui.restore(path));
                     }
                 });
             }
-            "copy-mcp-claude" => self.copy(backend::mcp_setup(true)),
-            "copy-mcp-json" => self.copy(backend::mcp_setup(false)),
+            "copy-mcp-claude" => self.copy(backend::mcp_setup(true), cx),
+            "copy-mcp-json" => self.copy(backend::mcp_setup(false), cx),
             other => tracing::warn!(id = other, "unknown button"),
         }
     }
 
-    fn copy(&self, text: String) {
+    fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         match win::copy_text(&text) {
-            Ok(()) => self.show_notice(&format!("Copied: {text}"), Tone::Info),
-            Err(e) => self.show_notice(&format!("Windows did not copy the text: {e}"), Tone::Danger),
+            Ok(()) => self.show_notice(&format!("Copied: {text}"), Tone::Info, cx),
+            Err(e) => self.show_notice(&format!("Windows did not copy the text: {e}"), Tone::Danger, cx),
         }
     }
 
@@ -1347,16 +1078,17 @@ impl Ui {
                 backend::restore_database(state, path)?;
                 Ok::<_, String>((saved, state.settings()))
             },
-            |ui, result| {
+            |ui, result, cx| {
                 match result {
                     Ok((saved, settings)) => {
-                        *ui.settings.borrow_mut() = settings;
-                        ui.show_notice(&format!("Backup restored. The previous data was saved: {saved}"), Tone::Info);
+                        ui.settings = settings;
+                        let message = format!("Backup restored. The previous data was saved: {saved}");
+                        ui.show_notice(&message, Tone::Info, cx);
                     }
-                    Err(e) => ui.show_notice(&format!("The backup could not be restored: {e}"), Tone::Danger),
+                    Err(e) => ui.show_notice(&format!("The backup could not be restored: {e}"), Tone::Danger, cx),
                 }
-                ui.apply_theme();
-                ui.reload();
+                ui.apply_theme(cx);
+                ui.reload(cx);
                 ui.reload_overlay();
                 // The backup knows nothing about the time since it was made.
                 ui.collect(None);
@@ -1365,13 +1097,303 @@ impl Ui {
     }
 }
 
-/// The value behind an entry of a filter list, or none for "all".
-fn picked<T: Clone>(values: &[T], index: i32) -> Option<T> {
-    usize::try_from(index - 1).ok().and_then(|i| values.get(i)).cloned()
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+/// Opens the dashboard and returns the window with its Windows handle.
+async fn open_window(ui: Entity<Ui>, cx: &mut AsyncApp) -> gpui::Result<(AnyWindowHandle, Option<isize>)> {
+    if cx.update(|cx| cx.graphical_environment().is_none()) {
+        let request = WindowingRequest::Windowed(GraphicalEnvironment::detect());
+        cx.update(|cx| cx.request_windowing(request)).await?;
+    }
+    let (x, y, width, height) = win::centered(WINDOW.0, WINDOW.1);
+    let logical = |length: f64| px(length as f32);
+    let bounds = Bounds::new(point(logical(x), logical(y)), size(logical(width), logical(height)));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(aim_core::APP_NAME.into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
+        ..Default::default()
+    };
+    let window = cx
+        .open_window(options, move |window, cx| {
+            window.on_window_should_close(cx, |_, cx| {
+                with_ui(cx, |ui, cx| ui.on_closed(cx));
+                true
+            });
+            win::set_material(window, Theme::of(cx).material);
+            let focus = ui.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            ui
+        })
+        .await?;
+    let handle = window.update(cx, |_, window, _| {
+        window.activate_window();
+        win::handle_of(window)
+    })?;
+    Ok((window.into(), handle))
 }
 
-fn options<'a>(all: &str, names: impl Iterator<Item = &'a String>) -> slint::ModelRc<SharedString> {
-    views::model(std::iter::once(all.into()).chain(names.map(|n| n.as_str().into())).collect())
+const MENU_ITEMS: [(Page, &str, &str); 8] = [
+    (Page::Dashboard, "Dashboard", "\u{f246}"),
+    (Page::Providers, "Providers", "\u{e71d}"),
+    (Page::Opencode, "OpenCode", "\u{e943}"),
+    (Page::Models, "Models", "\u{e950}"),
+    (Page::Analytics, "Analytics", "\u{e9d2}"),
+    (Page::Sessions, "Sessions", "\u{e81c}"),
+    (Page::Alerts, "Alerts", "\u{ea8f}"),
+    (Page::Settings, "Settings", "\u{e713}"),
+];
+
+/// A Windows caption button. Windows does the clicking, so the area is marked, not handled,
+/// which keeps snap layouts and the close-to-tray check working.
+fn caption(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &Theme) -> Stateful<Div> {
+    let close = matches!(area, WindowControlArea::Close);
+    let hover: Hsla = if close { gpui::rgb(0xc42b1c).into() } else { t.hover() };
+    let hover_ink: Hsla = if close { gpui::rgb(0xffffff).into() } else { t.ink };
+    div()
+        .id(id)
+        .window_control_area(area)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(u(46.))
+        .h_full()
+        .text_color(t.ink)
+        .hover(move |s| s.bg(hover).text_color(hover_ink))
+        .child(icon(symbol, 10.))
+}
+
+/// The heading that starts a group of pages in the sidebar.
+fn group_label(page: Page) -> Option<&'static str> {
+    match page {
+        Page::Dashboard => Some("Overview"),
+        Page::Providers => Some("Providers"),
+        Page::Opencode => Some("Usage"),
+        Page::Alerts => Some("Watch"),
+        _ => None,
+    }
+}
+
+fn logo() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    let load = || Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../icons/128x128.png").to_vec()));
+    LOGO.get_or_init(load).clone()
+}
+
+impl Ui {
+    fn menu(&self, t: &Theme, wide: bool) -> Div {
+        let current = if self.view.page == Page::Provider { Page::Providers } else { self.view.page };
+        let entries = MENU_ITEMS.iter().flat_map(|(page, title, symbol)| {
+            let (page, on) = (*page, *page == current);
+            let label = group_label(page).filter(|_| wide).map(|text| small(t, text).text_color(t.muted).px(u(12.)).pt(u(10.)).pb(u(2.)).into_any_element());
+            let entry = line(12.)
+                .id(*title)
+                .role(Role::Tab)
+                .aria_label(*title)
+                .aria_selected(on)
+                .focusable()
+                .tab_stop(true)
+                .h(u(34.))
+                .px(u(12.))
+                .rounded(u(6.))
+                .border_1()
+                .border_color(t.base.opacity(0.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(t.soft).text_color(t.accent).font_weight(STRONG))
+                .when(!on, |d| d.hover(|s| s.bg(t.hover())))
+                .focus_visible(|s| s.border_color(t.accent))
+                .on_click(move |_, _, cx| with_ui(cx, |ui, cx| ui.go_to(page, cx)))
+                .child(icon(*symbol, 15.).when(!on, |d| d.text_color(t.muted)))
+                .when(wide, |d| d.child(*title))
+                .into_any_element();
+            label.into_iter().chain(std::iter::once(entry)).collect::<Vec<AnyElement>>()
+        });
+        let overlay = if self.settings.overlay.enabled { "Hide overlay" } else { "Show overlay" };
+        let overlay = button("overlay", if wide { overlay } else { "" })
+            .icon("\u{e8a7}")
+            .hint(overlay)
+            .small()
+            .on(t, |_, cx| with_ui(cx, |ui, cx| ui.toggle_overlay(cx)));
+        column(2.)
+            .flex_none()
+            .w(u(if wide { MENU } else { MENU_ICONS }))
+            .h_full()
+            .px(u(8.))
+            .py(u(14.))
+            .child(column(2.).id("menu").role(Role::TabList).children(entries))
+            .child(div().flex_1())
+            .child(div().flex().flex_col().child(overlay))
+    }
+
+    /// The line at the bottom of the window: what is monitored, and the last collection.
+    fn status_bar(&self, t: &Theme) -> Div {
+        let sync = if self.collecting() { "Collecting data…".to_string() } else { self.sync_text.clone() };
+        line(0.)
+            .flex_none()
+            .h(u(28.))
+            .px(u(EDGE))
+            .border_t_1()
+            .border_color(t.line)
+            .child(small(t, self.monitor_text.clone()).truncate())
+            .child(div().flex_1())
+            .child(small(t, sync).truncate())
+    }
+
+    fn header(&self, t: &Theme) -> Div {
+        let (title, note, controls) = pages::title(self, t);
+        let collecting = self.collecting();
+        let only_this = self.view.page == Page::Provider;
+        let what = match (collecting, only_this) {
+            (true, _) => "Collecting…",
+            (_, true) => "Collect this provider",
+            _ => "Collect now",
+        };
+        let collect = button("collect", what).icon("\u{e72c}").primary().enabled(!collecting).on(t, move |_, cx| {
+            with_ui(cx, |ui, _| ui.collect(only_this.then(|| ui.view.provider.clone())));
+        });
+        line(16.)
+            .flex_none()
+            .min_h(u(64.))
+            .px(u(EDGE))
+            .py(u(10.))
+            .child(
+                column(1.)
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(title.clone())
+                            .text_size(u(20.))
+                            .line_height(u(26.))
+                            .font_weight(STRONG)
+                            .child(title),
+                    )
+                    .when(!note.is_empty(), |d| d.child(small(t, note))),
+            )
+            .child(line(8.).flex_none().children(controls).child(collect))
+    }
+
+    /// The window's own title bar: the app, then the Windows caption buttons.
+    fn titlebar(&self, t: &Theme, window: &Window) -> Div {
+        let zoom = if window.is_maximized() { "\u{e923}" } else { "\u{e922}" };
+        line(0.)
+            .flex_none()
+            .h(u(36.))
+            .w_full()
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                line(8.)
+                    .flex_1()
+                    .h_full()
+                    .pl(u(12.))
+                    .child(img(logo()).flex_none().size(u(16.)))
+                    .child(div().text_size(u(12.)).text_color(t.muted).child(aim_core::APP_NAME)),
+            )
+            .child(caption("min", "\u{e921}", WindowControlArea::Min, t))
+            .child(caption("max", zoom, WindowControlArea::Max, t))
+            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t))
+    }
+
+    /// Moves the page by a part of what can be seen of it.
+    fn scroll_by(&mut self, share: f32, cx: &mut Context<Self>) {
+        let (now, most) = (self.scroll.offset(), self.scroll.max_offset().y);
+        let way = self.scroll.bounds().size.height * share;
+        self.scroll.set_offset(point(now.x, (now.y - way).min(px(0.)).max(-most)));
+        cx.notify();
+    }
+}
+
+impl Render for Ui {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &Theme::of(cx);
+        let width = window.viewport_size().width / px(1.);
+        let wide = width >= MENU_FROM;
+        // The page is on a card with a margin of 12 on its right.
+        let room = width - if wide { MENU } else { MENU_ICONS } - 12. - 2. * EDGE;
+
+        let update = self.new_version().map(|version| {
+            let text = format!("Version {version} is available. You have version {}.", aim_core::APP_VERSION);
+            let get = button("get", "Get it").small().on(t, |_, _| win::open(aim_core::updates::DOWNLOAD_PAGE));
+            banner(t, &Tag { text, tone: Tone::Info }, Some(get))
+        });
+        let notice = (!self.notice.text.is_empty()).then(|| banner(t, &self.notice, None));
+        let has_messages = update.is_some() || notice.is_some();
+        let messages = column(8.).flex_none().px(u(EDGE)).pb(u(12.)).children(update).children(notice);
+
+        // A page starts with new fields, because its id is new.
+        let page: Stateful<Div> = div()
+            .id(("page", self.visit))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(div().pl(u(EDGE)).pr(u(EDGE - 12.)).pb(u(EDGE)).child(pages::content(self, t, room)));
+        let page = div().flex().flex_1().min_h_0().child(page).child(Scrollbar(self.scroll.clone()));
+
+        div()
+            .id("app")
+            .track_focus(&self.focus)
+            .on_action(|_: &NextField, window, cx| window.focus_next(cx))
+            .on_action(|_: &PreviousField, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|ui, _: &PageUp, _, cx| ui.scroll_by(-0.9, cx)))
+            .on_action(cx.listener(|ui, _: &PageDown, _, cx| ui.scroll_by(0.9, cx)))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.window)
+            .font_family(text_font())
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_size(u(13.))
+            .line_height(u(18.))
+            .text_color(t.ink)
+            .child(self.titlebar(t, window))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.menu(t, wide))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pr(u(12.))
+                            .pb(u(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .rounded(u(8.))
+                                    .bg(t.page)
+                                    .overflow_hidden()
+                                    .child(self.header(t))
+                                    .when(has_messages, |d| d.child(messages))
+                                    .child(page)
+                                    .child(self.status_bar(t)),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// The value behind an entry of a filter list, or none for "all".
+fn picked<T: Clone>(values: &[T], index: usize) -> Option<T> {
+    index.checked_sub(1).and_then(|i| values.get(i)).cloned()
 }
 
 /// Empty means 0. Both "2.5" and "2,5" are understood.
@@ -1486,7 +1508,14 @@ mod tests {
         let values = ["a".to_string(), "b".to_string()];
         assert_eq!(picked(&values, 0), None);
         assert_eq!(picked(&values, 2).as_deref(), Some("b"));
-        assert_eq!(picked(&values, -1), None);
         assert_eq!(picked(&values, 9), None);
+    }
+
+    #[test]
+    fn pages_are_found_by_name() {
+        assert_eq!(page_named("models"), Some((Page::Models, 0)));
+        assert_eq!(page_named("settings/5"), Some((Page::Settings, 5)));
+        assert_eq!(page_named("settings/99"), None);
+        assert_eq!(page_named("nothing"), None);
     }
 }

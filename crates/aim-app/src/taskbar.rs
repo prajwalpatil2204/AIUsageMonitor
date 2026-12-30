@@ -308,15 +308,24 @@ impl Taskbar {
         room.place(full.map(physical), physical(short), physical(MARGIN), wanted)
     }
 
+    /// Size of the rings in physical pixels, for a length in logical ones.
+    pub fn size(&self, length: f64) -> (i32, i32) {
+        let length = (length * self.factor).ceil() as i32;
+        if self.vertical {
+            (self.area.right - self.area.left, length)
+        } else {
+            (length, self.area.bottom - self.area.top)
+        }
+    }
+
     /// Shows the rings from `start`, as wide or high as the taskbar.
     pub fn show(&self, hwnd: HWND, start: i32, length: f64) {
-        let length = (length * self.factor).ceil() as i32;
+        let (width, height) = self.size(length);
         let target = if self.vertical {
-            RECT { top: start, bottom: start + length, ..self.area }
+            RECT { top: start, bottom: start + height, ..self.area }
         } else {
-            RECT { left: start, right: start + length, ..self.area }
+            RECT { left: start, right: start + width, ..self.area }
         };
-        win::style_panel(hwnd);
         unsafe {
             // The task view puts the taskbar above the rings, even though it owns
             // them. The order cannot be read while the taskbar is lifted: then

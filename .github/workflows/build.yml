@@ -35,6 +35,45 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p tokenpulse
 
+      - name: Upload exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: tokenpulse-exe
+          path: target/release/tokenpulse.exe
+
+      # Fails if a library has a license that is not in about.toml.
+      - name: Collect licenses
+        shell: pwsh
+        env:
+          URL: https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz
+          SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          $archive = "$env:RUNNER_TEMP\cargo-about.tar.gz"
+          Invoke-WebRequest $env:URL -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne $env:SHA256) { throw "cargo-about is not the expected file" }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          $about = (Get-ChildItem $env:RUNNER_TEMP -Recurse -Filter cargo-about.exe)[0].FullName
+          New-Item -ItemType Directory -Force release | Out-Null
+          & $about generate about.hbs --locked --fail --manifest-path crates/aim-app/Cargo.toml -c about.toml -o release/licenses.html
+          if ($LASTEXITCODE -ne 0) { throw "licenses not collected" }
+          "licenses.html: $((Get-Item release/licenses.html).Length) bytes"
+
+      - name: Start every page
+        shell: pwsh
+        env:
+          AIM_DATA_DIR: ${{ runner.temp }}\tp-shots-data
+        run: |
+          python tools/seed_sample.py $env:AIM_DATA_DIR crates/aim-core/src/db/migrations
+          ./tools/shots.ps1 -Exe target/release/tokenpulse.exe -Out shots
+
+      - name: Upload pictures of the pages
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tokenpulse-shots
+          path: shots
+          if-no-files-found: warn
+
       - name: Build installer
         shell: pwsh
         run: |
@@ -50,16 +89,22 @@ jobs:
             "-DEXE_PATH=$repo\target\release\tokenpulse.exe",
             "-DICON_DIR=$repo\crates\aim-app\icons",
             "-DOUT_DIR=$repo\release",
+            "-DLICENSES_PATH=$repo\release\licenses.html",
             'crates/aim-app/installer.nsi'
           )
           & $makensis @nsisArgs
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
-      - name: Upload exe
-        uses: actions/upload-artifact@v7
-        with:
-          name: tokenpulse-exe
-          path: target/release/tokenpulse.exe
+      - name: Upgrade, start and uninstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern 'TokenPulse_*_x64-setup.exe' --dir released
+          if ($LASTEXITCODE -ne 0) { throw "the released version was not downloaded" }
+          $new = (Get-ChildItem release/TokenPulse_*_x64-setup.exe)[0]
+          $version = $new.Name.Split('_')[1]
+          ./tools/test-installer.ps1 -Released (Get-ChildItem released)[0].FullName -New $new.FullName -Version $version
 
       - name: Upload installer
         uses: actions/upload-artifact@v7
