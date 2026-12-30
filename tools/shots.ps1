@@ -1,36 +1,51 @@
 # Captures each page of the built app in light and dark, without needing a GPU.
 # Used by .github/workflows/gpui-app.yml; the PNGs are uploaded as an artifact.
 param([string]$Exe = 'target/release/tokenpulse.exe', [string]$Out = 'shots')
+
 Add-Type -AssemblyName System.Drawing
-if (-not ('Shot' -as [type])) {
-Add-Type -ReferencedAssemblies System.Drawing, System.Drawing.Common @'
-using System; using System.Text; using System.Drawing; using System.Runtime.InteropServices;
-public static class Shot {
+# Only the Win32 calls are declared here. Bitmaps are made in PowerShell,
+# because the System.Drawing types are not visible to Add-Type in PowerShell 7.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Win {
   public delegate bool P(IntPtr h, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
-  [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
-  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  public static string Take(uint pid, string prefix) {
-    string found = "";
-    EnumWindows((h, l) => {
-      uint p; GetWindowThreadProcessId(h, out p);
-      if (p != pid || !IsWindowVisible(h)) return true;
-      R r; GetWindowRect(h, out r); int w = r.Rr - r.L, y = r.B - r.T;
-      if (w < 200 || y < 200) return true;
-      using (var b = new Bitmap(w, y)) { using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
-        string f = prefix + ".png"; b.Save(f); found = f; }
-      return false; }, IntPtr.Zero);
-    return found;
-  }
 }
-'@ }
-[void][Shot]::SetProcessDPIAware()
+'@
+[void][Win]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force $Out | Out-Null
 $env:AIM_DATA_DIR = "$env:RUNNER_TEMP\shots-data"
+
+function Save-Window([uint32]$procId, [string]$path) {
+  $script:hit = [IntPtr]::Zero
+  [void][Win]::EnumWindows({ param($h, $l)
+      [uint32]$p = 0
+      [void][Win]::GetWindowThreadProcessId($h, [ref]$p)
+      if ($p -eq $procId -and [Win]::IsWindowVisible($h) -and $script:hit -eq [IntPtr]::Zero) {
+        $r = New-Object Win+R
+        [void][Win]::GetWindowRect($h, [ref]$r)
+        if (($r.Rr - $r.L) -ge 200 -and ($r.B - $r.T) -ge 200) { $script:hit = $h }
+      }
+      return $true }, [IntPtr]::Zero)
+  if ($script:hit -eq [IntPtr]::Zero) { return $false }
+  $r = New-Object Win+R
+  [void][Win]::GetWindowRect($script:hit, [ref]$r)
+  $bmp = New-Object System.Drawing.Bitmap ($r.Rr - $r.L), ($r.B - $r.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $dc = $g.GetHdc()
+  [void][Win]::PrintWindow($script:hit, $dc, 2)
+  $g.ReleaseHdc($dc)
+  $bmp.Save($path)
+  $g.Dispose(); $bmp.Dispose()
+  return $true
+}
+
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $pages = 'dashboard', 'providers', 'opencode', 'models', 'analytics', 'sessions', 'alerts', 'settings/0'
 foreach ($mode in 'light', 'dark') {
@@ -43,8 +58,9 @@ foreach ($mode in 'light', 'dark') {
     $p.Refresh()
     if ($p.HasExited) { "$mode $page EXITED $($p.ExitCode)"; continue }
     $name = ($page -replace '/', '-')
-    $shot = [Shot]::Take([uint32]$p.Id, (Join-Path $Out "$mode-$name"))
-    "$mode $page -> $shot"
+    $path = Join-Path (Resolve-Path $Out) "$mode-$name.png"
+    $ok = Save-Window ([uint32]$p.Id) $path
+    "$mode $page -> saved=$ok $path"
     Stop-Process -Id $p.Id -Force
     Start-Sleep -Seconds 1
   }
