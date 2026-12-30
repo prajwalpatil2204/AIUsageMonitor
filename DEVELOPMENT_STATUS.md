@@ -1,6 +1,6 @@
 # Development status
 
-Updated: 2026-12-30, version 1.6.0
+Updated: 2026-12-31, version 1.6.1
 
 ## State
 

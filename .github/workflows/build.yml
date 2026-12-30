@@ -66,6 +66,12 @@ jobs:
           python tools/seed_sample.py $env:AIM_DATA_DIR crates/aim-core/src/db/migrations
           ./tools/shots.ps1 -Exe target/release/tokenpulse.exe -Out shots
 
+      - name: Click the buttons of the window
+        shell: pwsh
+        env:
+          AIM_DATA_DIR: ${{ runner.temp }}\tp-shots-data
+        run: ./tools/test-window.ps1 -Exe target/release/tokenpulse.exe
+
       - name: Upload pictures of the pages
         if: always()
         uses: actions/upload-artifact@v7
