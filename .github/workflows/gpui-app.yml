@@ -60,3 +60,15 @@ jobs:
           }
           Get-Content "$env:AIM_DATA_DIR\startup.log" -Tail 30
           if ($failed) { exit 1 }
+
+      - name: Screenshots
+        shell: pwsh
+        run: ./tools/shots.ps1 -Exe target/release/tokenpulse.exe -Out shots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tokenpulse-shots
+          path: shots
+          if-no-files-found: warn
