@@ -35,6 +35,39 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p tokenpulse
 
+      # Fails if a library has a license that is not in about.toml.
+      - name: Collect licenses
+        shell: pwsh
+        env:
+          URL: https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz
+          SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          $archive = "$env:RUNNER_TEMP\cargo-about.tar.gz"
+          Invoke-WebRequest $env:URL -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne $env:SHA256) { throw "cargo-about is not the expected file" }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          $about = (Get-ChildItem $env:RUNNER_TEMP -Recurse -Filter cargo-about.exe)[0].FullName
+          New-Item -ItemType Directory -Force release | Out-Null
+          & $about generate about.hbs --locked --fail --manifest-path crates/aim-app/Cargo.toml -c about.toml -o release/licenses.html
+          if ($LASTEXITCODE -ne 0) { throw "licenses not collected" }
+          "licenses.html: $((Get-Item release/licenses.html).Length) bytes"
+
+      - name: Start every page
+        shell: pwsh
+        env:
+          AIM_DATA_DIR: ${{ runner.temp }}\tp-shots-data
+        run: |
+          python tools/seed_sample.py $env:AIM_DATA_DIR crates/aim-core/src/db/migrations
+          ./tools/shots.ps1 -Exe target/release/tokenpulse.exe -Out shots
+
+      - name: Upload pictures of the pages
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tokenpulse-shots
+          path: shots
+          if-no-files-found: warn
+
       - name: Build installer
         shell: pwsh
         run: |
@@ -50,6 +83,7 @@ jobs:
             "-DEXE_PATH=$repo\target\release\tokenpulse.exe",
             "-DICON_DIR=$repo\crates\aim-app\icons",
             "-DOUT_DIR=$repo\release",
+            "-DLICENSES_PATH=$repo\release\licenses.html",
             'crates/aim-app/installer.nsi'
           )
           & $makensis @nsisArgs

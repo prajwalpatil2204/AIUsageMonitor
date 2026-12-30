@@ -1,6 +1,9 @@
 # Captures each page of the built app in light and dark, without needing a GPU.
-# Used by .github/workflows/gpui-app.yml; the PNGs are uploaded as an artifact.
+# Used by .github/workflows/build.yml; the PNGs are uploaded as an artifact.
 param([string]$Exe = 'target/release/tokenpulse.exe', [string]$Out = 'shots')
+
+# It changes the theme of Windows and never changes it back.
+if (-not $env:CI) { throw 'Only for GitHub Actions' }
 
 Add-Type -AssemblyName System.Drawing
 # Only the Win32 calls are declared here. Bitmaps are made in PowerShell,
@@ -48,7 +51,8 @@ function Save-Window([uint32]$procId, [string]$path) {
 }
 
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-$pages = 'dashboard', 'providers', 'opencode', 'models', 'analytics', 'sessions', 'alerts', 'settings/0'
+$pages = 'dashboard', 'providers', 'opencode', 'models', 'analytics', 'sessions', 'alerts', 'settings/0', 'settings/5', 'settings/6'
+$failed = $false
 foreach ($mode in 'light', 'dark') {
   $value = if ($mode -eq 'light') { 1 } else { 0 }
   Set-ItemProperty -Path $key -Name AppsUseLightTheme -Value $value
@@ -57,12 +61,16 @@ foreach ($mode in 'light', 'dark') {
     $p = Start-Process (Resolve-Path $Exe) -ArgumentList '--page', $page -PassThru
     Start-Sleep -Seconds 9
     $p.Refresh()
-    if ($p.HasExited) { "$mode $page EXITED $($p.ExitCode)"; continue }
+    if ($p.HasExited) { "$mode $page EXITED $($p.ExitCode)"; $failed = $true; continue }
     $name = ($page -replace '/', '-')
     $path = Join-Path (Resolve-Path $Out) "$mode-$name.png"
     $ok = Save-Window ([uint32]$p.Id) $path
     "$mode $page -> saved=$ok $path"
+    if (-not $ok) { $failed = $true }
     Stop-Process -Id $p.Id -Force
+    # Only one copy can run: the next one would end at once.
+    $p.WaitForExit()
     Start-Sleep -Seconds 1
   }
 }
+if ($failed) { exit 1 }

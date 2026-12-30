@@ -83,6 +83,10 @@ Section "Install"
 
   ; Main executable
   File "/oname=${EXEFILE}" "${EXE_PATH}"
+  ; Licenses of the libraries in it, see about.toml
+!ifdef LICENSES_PATH
+  File "/oname=licenses.html" "${LICENSES_PATH}"
+!endif
 
   ; Versions up to 1.0.9 drew their windows with WebView2. Remove its setup
   ; program and its browser profile; nothing of the user is stored in there.
@@ -119,6 +123,7 @@ Section "Uninstall"
   ExecWait 'taskkill /IM "${EXEFILE}" /F'  ; ignore failure (app not running)
   Sleep 500
   Delete "$INSTDIR\${EXEFILE}"
+  Delete "$INSTDIR\licenses.html"
   Delete "$INSTDIR\MicrosoftEdgeWebview2Setup.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

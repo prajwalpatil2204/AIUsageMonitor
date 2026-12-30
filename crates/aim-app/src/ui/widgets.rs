@@ -901,6 +901,9 @@ pub fn limits(t: &Theme, block: &QuotaBlock, clickable: bool) -> Vec<AnyElement>
             .role(if clickable { Role::Button } else { Role::Group })
             .aria_label(label)
             .gap(u(0.))
+            // Seen with keyboard focus, and around the tightest limit.
+            .border_1()
+            .border_color(t.base.opacity(0.))
             .when(block.highlighted && clickable, |d| d.border_color(t.accent.opacity(0.55)))
             .when(clickable, |d| {
                 d.focusable()

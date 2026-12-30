@@ -276,7 +276,6 @@ pub struct DashboardView {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProviderView {
-    pub id: String,
     pub name: String,
     pub description: String,
     pub banner: Tag,

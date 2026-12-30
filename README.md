@@ -30,8 +30,9 @@ Gemini CLI, Antigravity, Cline and more. See [Supported tools](#supported-tools)
 - **Tray:** open the dashboard, toggle the overlay and rings, refresh, start with
   Windows, or quit.
 
-The app is native (Slint, no browser engine). Measured memory use is about 10 MB
-in the tray and about 15 MB with the dashboard open.
+The app is native and has no browser engine. Measured on one PC, it uses 7 to
+12 MB of memory in the tray. The dashboard is drawn by the graphics card and adds
+about 55 MB, and as much graphics memory, while it is open.
 
 ## Installation
 
@@ -61,7 +62,7 @@ keeps working.
 TokenPulse can run as an [MCP](https://modelcontextprotocol.io) server, so that an
 AI tool can read your remaining limits and usage.
 
-1. Open **Settings → Data sources**.
+1. Open **Settings → Providers and data**.
 2. Copy the command for Claude Code, or the configuration entry for other tools.
 3. Paste it into your AI tool's MCP settings.
 
@@ -180,4 +181,5 @@ TokenPulse is released under the [MIT License](LICENSE).
 Copyright © 2026 Prajwal Patil.
 
 The dashboard is drawn with [GPUI](https://gpui.rs) by Zed Industries, used
-under the Apache License 2.0.
+under the Apache License 2.0. The installer adds `licenses.html` with the licenses
+of all libraries, which **Settings → About** opens.
