@@ -13,8 +13,9 @@ called AI Usage Monitor; the entries below keep that name.
 - The Dashboard page has all limits in one short list, the four figures that matter,
   and bars for tokens and costs per day. It lists only the tools you use.
 - The dashboard is drawn by the graphics card with GPUI, and no longer with Slint. It
-  uses more memory than before while it is open, about 65 MB and as much graphics
-  memory, and gives it back when it is closed.
+  uses more memory than before while it is open, about 50 MB and 43 MB of graphics
+  memory, and gives most of it back when it is closed. In the tray the app uses about
+  5 MB.
 - The overlay, the taskbar rings and the tray icon use Windows directly.
 - A chosen model shows where it was used, and its input, output and cache tokens.
 
@@ -29,6 +30,8 @@ called AI Usage Monitor; the entries below keep that name.
 ### Fixed
 
 - When another program asks TokenPulse to close, it ends completely.
+- A copy with its own data folder (`AIM_DATA_DIR`) runs next to the installed app.
+- It says "1 provider" and "1 request", not "1 providers".
 - The status of a tool no longer starts with a stray dot.
 
 ## [1.5.0] — 2026-12-29
