@@ -159,6 +159,16 @@ impl Default for RetentionSettings {
     }
 }
 
+/// What is behind the menu and the title bar of the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Material {
+    Opaque,
+    Acrylic,
+    Mica,
+    MicaAlt,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -168,6 +178,7 @@ pub struct AppSettings {
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub theme: Theme,
+    pub material: Material,
     /// Ask GitHub once a day whether there is a newer version.
     pub check_for_updates: bool,
     /// Show API-equivalent cost estimates next to token usage.
@@ -193,6 +204,7 @@ impl Default for AppSettings {
             start_minimized: false,
             close_to_tray: true,
             theme: Theme::System,
+            material: Material::Opaque,
             check_for_updates: true,
             show_cost_estimates: true,
             overlay: OverlaySettings::default(),

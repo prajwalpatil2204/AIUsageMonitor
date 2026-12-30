@@ -1,9 +1,13 @@
 [workspace]
 resolver = "2"
 members = ["crates/aim-core", "crates/aim-cli", "crates/aim-app"]
+exclude = ["vendor"]
+
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 [workspace.package]
-version = "1.5.0"
+version = "1.6.0"
 authors = ["Prajwal Patil"]
 edition = "2021"
 rust-version = "1.95"

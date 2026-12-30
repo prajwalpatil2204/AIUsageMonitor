@@ -440,8 +440,11 @@ impl<'a> Engine<'a> {
                 state = IntegrationState::Active;
             }
             if total > 0 {
-                let base = result.message.take().unwrap_or_default();
-                result.message = Some(format!("{base} · {total} request(s) tracked in total"));
+                let tracked = format!("{total} request(s) tracked in total");
+                result.message = Some(match result.message.take().filter(|base| !base.is_empty()) {
+                    Some(base) => format!("{base} · {tracked}"),
+                    None => tracked,
+                });
             }
         }
 

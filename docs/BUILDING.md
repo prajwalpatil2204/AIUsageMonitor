@@ -10,10 +10,10 @@ cargo run -p tokenpulse              # debug build with a console
 cargo build --release -p tokenpulse  # target/release/tokenpulse.exe
 ```
 
-The interface is compiled from `crates/aim-app/ui/*.slint` by `build.rs`.
+`--page models` or `--page settings/3` opens the dashboard at that page.
 
-To try a build without touching your own data, point it at another folder. Only
-one copy of the app runs at a time, so close the installed one first:
+To try a build without touching your own data, point it at another folder. It
+can run next to the installed app:
 
 ```powershell
 $env:AIM_DATA_DIR = "C:\Temp\aim-test"
@@ -46,7 +46,10 @@ installed apps.
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) does the same for every pull
-request and offers the exe and the installer as artifacts.
+request and offers the exe and the installer as artifacts. It also starts every
+page with sample data and keeps a picture of each, in light and dark, and it upgrades
+the released version with the new installer and uninstalls it. A library with
+a license that is not in `about.toml` stops the build.
 
 ## Releasing
 

@@ -3,6 +3,37 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
+## [1.6.0] — 2026-12-30
+
+### Changed
+
+- A new dashboard on every page, in light and dark: a grouped menu, a status line,
+  charts that show the values under the pointer, and details of a session or a model
+  next to its list. It adapts to small windows.
+- The Dashboard page has all limits in one short list, the four figures that matter,
+  and bars for tokens and costs per day. It lists only the tools you use.
+- The dashboard is drawn by the graphics card with GPUI, and no longer with Slint. It
+  uses more memory than before while it is open, about 50 MB and 43 MB of graphics
+  memory, and gives most of it back when it is closed. In the tray the app uses about
+  5 MB.
+- The overlay, the taskbar rings and the tray icon use Windows directly.
+- A chosen model shows where it was used, and its input, output and cache tokens.
+
+### Added
+
+- Theme styles for the dashboard: Opaque, Acrylic, Mica and Mica Alt, in Settings →
+  General. Windows 11 22H2 or newer has all of them, Windows 10 has Opaque and Acrylic.
+  Opaque stays the default.
+- The licenses of all libraries come with the app: Settings → About.
+- `TokenPulse.exe --page models` opens the dashboard at a page.
+
+### Fixed
+
+- When another program asks TokenPulse to close, it ends completely.
+- A copy with its own data folder (`AIM_DATA_DIR`) runs next to the installed app.
+- It says "1 provider" and "1 request", not "1 providers".
+- The status of a tool no longer starts with a stray dot.
+
 ## [1.5.0] — 2026-12-29
 
 ### Added
