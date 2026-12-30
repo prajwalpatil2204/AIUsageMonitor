@@ -856,10 +856,9 @@ fn model_facts(m: &ModelDirectoryEntry, ctx: Context) -> Vec<Fact> {
         fact("Used from", m.tools.iter().map(|t| f::tool_name(t)).collect::<Vec<_>>().join(", ")),
         fact("Requests", f::number(m.requests)),
         fact("Tokens", f::tokens(m.total_tokens)),
-        fact(
-            "Input, output, cache",
-            split(m.input_tokens, m.output_tokens, m.cache_read_tokens + m.cache_write_tokens),
-        ),
+        fact("Input", f::tokens(m.input_tokens)),
+        fact("Output", f::tokens(m.output_tokens)),
+        fact("Cache", f::tokens(m.cache_read_tokens + m.cache_write_tokens)),
         fact("Cost", cost.text),
         fact("Last used", f::local_date_time(m.last_seen_at.as_deref())),
     ]

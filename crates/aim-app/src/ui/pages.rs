@@ -27,7 +27,9 @@ const PRICE_FIELDS: [(&str, &str, f32); 6] = [
 /// Space between cards.
 const GAP: f32 = 12.;
 /// Width from which a page puts its side panel beside its main content.
-const WIDE_ROOM: f32 = 880.;
+const WIDE_ROOM: f32 = 860.;
+/// The same for the sessions, whose table has more columns.
+const SESSIONS_ROOM: f32 = 1200.;
 
 /// What a click does.
 fn act(action: impl Fn(&mut Ui, &mut Context<Ui>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -77,6 +79,14 @@ fn costs(t: &Theme, shown: bool, chart: &Chart, missing: &str) -> AnyElement {
 /// How many cards of this width fit next to each other.
 fn fitting(room: f32, width: f32, most: usize) -> usize {
     ((room / width) as usize).clamp(1, most)
+}
+
+/// Columns for the cards of limits. Four cards do not leave one alone in a row.
+fn limit_columns(room: f32, cards: usize) -> usize {
+    match fitting(room, 215., 4).min(cards) {
+        3 if cards == 4 => 2,
+        columns => columns,
+    }
 }
 
 fn select(
@@ -206,8 +216,7 @@ fn quota_cards(t: &Theme, blocks: &[QuotaBlock], room: f32) -> Div {
     let (with, without): (Vec<_>, Vec<_>) = blocks.iter().partition(|block| !block.rows.is_empty());
     let cards: Vec<AnyElement> = with.into_iter().chain(without).flat_map(|block| limits(t, block, true)).collect();
     // Few cards share the whole width.
-    let columns = fitting(room, 230., 4).min(cards.len());
-    grid(columns, cards)
+    grid(limit_columns(room, cards.len()), cards)
 }
 
 fn dashboard(page: Div, t: &Theme, v: &DashboardView, room: f32) -> Div {
@@ -274,7 +283,7 @@ fn connection(t: &Theme, card: &ProviderCard, first: bool) -> Stateful<Div> {
         .min_h(u(38.))
         .px(u(6.))
         .when(!first, |d| d.border_t_1().border_color(t.line))
-        .hover(|s| s.bg(t.raised))
+        .hover(|s| s.bg(t.hover()))
         .focus_visible(|s| s.bg(t.soft))
         .on_click(move |_, _, cx| open_provider(&id, cx))
         .child(div().flex_none().w(u(150.)).truncate().font_weight(MEDIUM).child(card.name.clone()))
@@ -330,16 +339,19 @@ fn provider_card(t: &Theme, provider: &ProviderCard) -> Stateful<Div> {
 
 fn provider(page: Div, ui: &Ui, t: &Theme, v: &ProviderView, room: f32) -> Div {
     let title = heading(t, "Limits", "What the provider reports, kept apart from usage measured on this computer.");
+    let wide = room >= WIDE_ROOM;
+    // The room of the limits and of what is measured, which are below each other.
+    let main = if wide { (room - GAP) * 2. / 3. } else { room };
     let limits = if v.has_quota {
         let cards = limits(t, &v.quota, false);
-        grid(fitting(room, 230., 4).min(cards.len()), cards).into_any_element()
+        grid(limit_columns(main, cards.len()), cards).into_any_element()
     } else {
         named_card(t, "limits").child(empty(t, "No limits recorded for this provider", "")).into_any_element()
     };
     let measured = v.local.iter().map(|item| Tile {
         label: item.title.clone(),
         value: item.value.clone(),
-        hint: [item.value_sub.as_str(), &item.sub].join("\n").trim().to_string(),
+        hint: item.value_sub.clone(),
         ..Default::default()
     });
     let measured: Vec<Tile> = measured.collect();
@@ -347,13 +359,15 @@ fn provider(page: Div, ui: &Ui, t: &Theme, v: &ProviderView, room: f32) -> Div {
     let connection = panel(t, "Connection", "").child(facts(t, &v.facts));
     let files = panel(t, "Files read", "They are never changed.")
         .child(small(t, v.sources.clone()).text_color(t.muted));
-    let top = if room >= WIDE_ROOM {
-        beside(GAP)
-            .child(share(2.).child(limits))
-            .child(share(1.).child(column(GAP).child(connection).child(files)))
-            .into_any_element()
+    let left = column(GAP).child(title).child(limits).when(!measured.is_empty(), |d| {
+        d.child(heading(t, "Measured on this computer", "From local usage records. Not a limit."))
+            .child(tiles(t, fitting(main, 150., 4), &measured))
+    });
+    let right = column(GAP).child(connection).child(files);
+    let top = if wide {
+        beside(GAP).child(share(2.).child(left)).child(share(1.).child(right))
     } else {
-        column(GAP).child(limits).child(connection).child(files).into_any_element()
+        column(GAP).child(left).child(right)
     };
     let usage = panel(t, "Token usage, 30 days", "")
         .child(plot(t, "usage", &v.usage, "No usage in the last 30 days", ""));
@@ -370,12 +384,7 @@ fn provider(page: Div, ui: &Ui, t: &Theme, v: &ProviderView, room: f32) -> Div {
     let back = button("back", "Back to providers").icon("\u{e72b}").small();
     page.child(div().flex().child(back.on(t, act(|ui, cx| ui.go_to(Page::Providers, cx)))))
         .when(!v.banner.text.is_empty(), |d| d.child(banner(t, &v.banner, None)))
-        .child(title)
         .child(top)
-        .when(!measured.is_empty(), |d| {
-            d.child(heading(t, "Measured on this computer", "Not a limit."))
-                .child(tiles(t, fitting(room, 230., 4), &measured))
-        })
         .child(pair((2., 1.), usage, history))
         .child(models)
         .when(v.needs_secret || !v.fields.is_empty(), |d| d.child(configuration(ui, t, v)))
@@ -437,7 +446,7 @@ fn claude_snippet(t: &Theme, snippet: &str) -> Stateful<Div> {
                 .id("snippet")
                 .p(u(10.))
                 .rounded(u(6.))
-                .bg(t.raised)
+                .bg(t.content)
                 .border_1()
                 .border_color(t.line)
                 .font_family("Consolas")
@@ -507,19 +516,14 @@ fn models(page: Div, ui: &Ui, t: &Theme, v: &ModelsView, room: f32) -> Div {
             d.child(table(t, &v.table))
         }
     });
-    let shares = panel(t, "Tokens by model", "").map(|d| {
-        if v.bars.is_empty() {
-            d.child(empty(t, "No model usage yet", ""))
-        } else {
-            d.child(bars(t, &v.bars))
-        }
-    });
+    let wide = room >= WIDE_ROOM;
+    let shares = panel(t, "Tokens by model", "").child(if wide { narrow_bars(t, &v.bars) } else { bars(t, &v.bars) });
     let detail = v.has_detail.then(|| panel(t, &v.detail_title, &v.detail_sub).child(facts(t, &v.detail_facts)));
     let side = column(GAP).children(detail).when(!v.bars.is_empty(), |d| d.child(shares));
     let page = page.child(tiles(t, 4, &v.tiles));
     if !v.has_detail && v.bars.is_empty() {
         page.child(list)
-    } else if room >= WIDE_ROOM {
+    } else if wide {
         page.child(beside(GAP).child(share(3.).child(list)).child(share(1.).child(side)))
     } else {
         page.child(list).child(side)
@@ -560,16 +564,22 @@ fn sessions(page: Div, t: &Theme, v: &SessionsView, room: f32) -> Div {
             d.child(table(t, &v.table))
         }
     });
+    let wide = room >= SESSIONS_ROOM;
     let details = v.has_detail.then(|| {
         let close = button("close", "").icon("\u{e711}").hint("Close session details").ghost().small();
         let close = close.on(t, act(|ui, cx| ui.choose(cx, |v| v.session = None)));
         let models = column(6.).child(small(t, "Models in this session")).child(items(t, &v.detail_models, None));
-        panel_with(t, "Session details", &v.detail_id, close)
-            .child(beside(32.).child(share(1.).child(facts(t, &v.detail_facts))).child(share(1.).child(models)))
+        let facts = facts(t, &v.detail_facts);
+        let content = if wide {
+            column(16.).child(facts).child(models)
+        } else {
+            beside(32.).child(share(1.).child(facts)).child(share(1.).child(models))
+        };
+        panel_with(t, "Session details", &v.detail_id, close).child(content)
     });
     let page = page.child(tiles(t, 4, &v.tiles));
     match details {
-        Some(details) if room >= WIDE_ROOM => page.child(pair((2., 1.), list, details)),
+        Some(details) if wide => page.child(beside(GAP).items_start().child(share(2.).child(list)).child(share(1.).child(details))),
         Some(details) => page.child(details).child(list),
         None => page.child(list),
     }
@@ -705,6 +715,13 @@ mod tests {
     #[test]
     fn cards_use_the_room_there_is() {
         assert_eq!([100., 480., 900., 5000.].map(|room| fitting(room, 230., 4)), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn four_limits_leave_no_hole() {
+        assert_eq!([500., 700., 900.].map(|room| limit_columns(room, 4)), [2, 2, 4]);
+        assert_eq!([700., 900.].map(|room| limit_columns(room, 3)), [3, 3]);
+        assert_eq!(limit_columns(900., 1), 1);
     }
 
     #[test]
