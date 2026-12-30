@@ -46,7 +46,9 @@ installed apps.
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) does the same for every pull
-request and offers the exe and the installer as artifacts.
+request and offers the exe and the installer as artifacts. It also starts every
+page with sample data and keeps a picture of each, in light and dark. A library with
+a license that is not in `about.toml` stops the build.
 
 ## Releasing
 

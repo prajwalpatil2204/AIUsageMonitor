@@ -627,6 +627,16 @@ fn alerts(page: Div, ui: &Ui, t: &Theme, v: &AlertsView) -> Div {
     page.child(pair((1., 1.), warnings, events)).child(history)
 }
 
+/// The file with the licenses, which the installer puts next to the app.
+fn licenses() -> Option<&'static str> {
+    static FILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let find = || {
+        let file = std::env::current_exe().ok()?.with_file_name("licenses.html");
+        file.exists().then(|| file.display().to_string())
+    };
+    FILE.get_or_init(find).as_deref()
+}
+
 fn setting_card(t: &Theme, card: &SettingCard) -> Stateful<Div> {
     panel(t, &card.title, &card.subtitle)
         .when(!card.facts.is_empty(), |d| d.child(facts(t, &card.facts)))
@@ -650,8 +660,12 @@ fn settings_page(page: Div, ui: &Ui, t: &Theme, v: &SettingsView, room: f32) -> 
     });
     let author = (section == settings::ABOUT).then(|| {
         let made = format!("Developed by {}", env!("CARGO_PKG_AUTHORS"));
+        let open = licenses().map(|path| {
+            div().flex().child(button("licenses", "Licenses of the libraries").on(t, move |_, _| crate::win::open(path)))
+        });
         panel(t, &made, &format!("TokenPulse {}, MIT License.", aim_core::APP_VERSION))
             .child(small(t, "The dashboard is drawn with GPUI by Zed Industries, Apache License 2.0."))
+            .children(open)
     });
     let left = v.left.iter().map(|card| setting_card(t, card));
     let right = v.right.iter().map(|card| setting_card(t, card)).chain(author);

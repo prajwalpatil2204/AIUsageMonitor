@@ -672,7 +672,6 @@ pub fn provider(d: &ProviderDetail, snippet: &str, ctx: Context) -> ProviderView
         availability_note: None,
     };
     ProviderView {
-        id: info.provider_id.as_str().into(),
         name: info.display_name.as_str().into(),
         description: info.description.as_str().into(),
         banner: match info.state {
