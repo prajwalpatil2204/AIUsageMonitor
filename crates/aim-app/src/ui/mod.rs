@@ -33,8 +33,8 @@ use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt as _;
 use gpui::{
     actions, div, img, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, Entity,
-    FocusHandle, Global, GraphicalEnvironment, Image, ImageFormat, KeyBinding, QuitMode, Role, ScrollHandle, Stateful,
-    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, WindowingRequest,
+    FocusHandle, Global, GraphicalEnvironment, Hsla, Image, ImageFormat, KeyBinding, QuitMode, Role, ScrollHandle, Stateful,
+    Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, WindowingRequest,
 };
 use settings::{Change, Extra};
 use std::collections::HashMap;
@@ -1095,7 +1095,11 @@ async fn open_window(ui: Entity<Ui>, cx: &mut AsyncApp) -> gpui::Result<(AnyWind
     let bounds = Bounds::new(point(logical(x), logical(y)), size(logical(width), logical(height)));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some(aim_core::APP_NAME.into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions {
+            title: Some(aim_core::APP_NAME.into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
         window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
         ..Default::default()
     };
@@ -1128,6 +1132,27 @@ const MENU_ITEMS: [(Page, &str, &str); 8] = [
     (Page::Settings, "Settings", "\u{e713}"),
 ];
 
+/// A Windows caption button. Windows does the clicking, so the area is marked, not handled,
+/// which keeps snap layouts and the close-to-tray check working.
+fn caption(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &Theme) -> Stateful<Div> {
+    let (hover, ink): (Hsla, Hsla) = if matches!(area, WindowControlArea::Close) {
+        (gpui::rgb(0xc42b1c).into(), gpui::rgb(0xffffff).into())
+    } else {
+        (t.hover(), t.ink)
+    };
+    div()
+        .id(id)
+        .window_control_area(area)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(u(46.))
+        .h_full()
+        .text_color(ink)
+        .hover(move |s| s.bg(hover).text_color(ink))
+        .child(icon(symbol, 10.))
+}
+
 /// The heading that starts a group of pages in the sidebar.
 fn group_label(page: Page) -> Option<&'static str> {
     match page {
@@ -1147,14 +1172,6 @@ fn logo() -> Arc<Image> {
 
 impl Ui {
     fn menu(&self, t: &Theme, wide: bool) -> Div {
-        let brand = line(10.)
-            .px(u(8.))
-            .pb(u(12.))
-            .child(img(logo()).flex_none().size(u(26.)))
-            .when(wide, |d| {
-                let name = div().text_size(u(14.)).line_height(u(18.)).font_weight(STRONG).child(aim_core::APP_NAME);
-                d.child(column(0.).flex_1().min_w_0().child(name))
-            });
         let current = if self.view.page == Page::Provider { Page::Providers } else { self.view.page };
         let entries = MENU_ITEMS.iter().flat_map(|(page, title, symbol)| {
             let (page, on) = (*page, *page == current);
@@ -1193,7 +1210,6 @@ impl Ui {
             .h_full()
             .px(u(8.))
             .py(u(14.))
-            .child(brand)
             .child(column(2.).id("menu").role(Role::TabList).children(entries))
             .child(div().flex_1())
             .child(div().flex().flex_col().px(u(if wide { 4. } else { 2. })).child(overlay))
@@ -1250,6 +1266,28 @@ impl Ui {
             .child(line(8.).flex_none().children(controls).child(collect))
     }
 
+    /// The window's own title bar: the app, then the Windows caption buttons.
+    fn titlebar(&self, t: &Theme, window: &Window) -> Div {
+        let zoom = if window.is_maximized() { "\u{e923}" } else { "\u{e922}" };
+        line(0.)
+            .flex_none()
+            .h(u(36.))
+            .w_full()
+            .bg(t.base)
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                line(8.)
+                    .flex_1()
+                    .h_full()
+                    .pl(u(12.))
+                    .child(img(logo()).flex_none().size(u(16.)))
+                    .child(div().text_size(u(12.)).text_color(t.muted).child(aim_core::APP_NAME)),
+            )
+            .child(caption("min", "\u{e921}", WindowControlArea::Min, t))
+            .child(caption("max", zoom, WindowControlArea::Max, t))
+            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t))
+    }
+
     /// Moves the page by a part of what can be seen of it.
     fn scroll_by(&mut self, share: f32, cx: &mut Context<Self>) {
         let (now, most) = (self.scroll.offset(), self.scroll.max_offset().y);
@@ -1295,35 +1333,43 @@ impl Render for Ui {
             .on_action(cx.listener(|ui, _: &PageDown, _, cx| ui.scroll_by(0.9, cx)))
             .size_full()
             .flex()
+            .flex_col()
             .bg(t.base)
             .font_family(text_font())
             .font_weight(gpui::FontWeight::NORMAL)
             .text_size(u(13.))
             .line_height(u(18.))
             .text_color(t.ink)
-            .child(self.menu(t, wide))
+            .child(self.titlebar(t, window))
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pr(u(12.))
-                    .pb(u(12.))
+                    .min_h_0()
+                    .child(self.menu(t, wide))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .min_h_0()
-                            .rounded(u(8.))
-                            .bg(t.content)
-                            .overflow_hidden()
-                            .child(self.header(t))
-                            .when(has_messages, |d| d.child(messages))
-                            .child(page)
-                            .child(self.status_bar(t)),
+                            .min_w_0()
+                            .h_full()
+                            .pr(u(12.))
+                            .pb(u(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .rounded(u(8.))
+                                    .bg(t.content)
+                                    .overflow_hidden()
+                                    .child(self.header(t))
+                                    .when(has_messages, |d| d.child(messages))
+                                    .child(page)
+                                    .child(self.status_bar(t)),
+                            ),
                     ),
             )
     }
