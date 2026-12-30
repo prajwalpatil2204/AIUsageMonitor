@@ -63,7 +63,11 @@ jobs:
 
       - name: Screenshots
         shell: pwsh
-        run: ./tools/shots.ps1 -Exe target/release/tokenpulse.exe -Out shots
+        env:
+          AIM_DATA_DIR: ${{ runner.temp }}\tp-shots-data
+        run: |
+          python tools/seed_sample.py $env:AIM_DATA_DIR crates/aim-core/src/db/migrations
+          ./tools/shots.ps1 -Exe target/release/tokenpulse.exe -Out shots
 
       - name: Upload screenshots
         if: always()
