@@ -20,7 +20,8 @@ public static class Win {
 '@
 [void][Win]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force $Out | Out-Null
-$env:AIM_DATA_DIR = "$env:RUNNER_TEMP\shots-data"
+# Keep the sample data directory the workflow seeded; only default one if unset.
+if (-not $env:AIM_DATA_DIR) { $env:AIM_DATA_DIR = "$env:RUNNER_TEMP\shots-data" }
 
 function Save-Window([uint32]$procId, [string]$path) {
   $script:hit = [IntPtr]::Zero
