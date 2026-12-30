@@ -386,11 +386,13 @@ pub fn transparency_is_on() -> bool {
 
 /// How much of the own color lies over the material, so that text on it can be
 /// read. Windows 11 colors its materials itself, Windows 10 only blurs.
-pub fn tint_over(material: Material) -> f32 {
+pub fn tint_over(material: Material, dark: bool) -> f32 {
     match material {
         Material::Opaque => 1.0,
         Material::Acrylic if windows_build() < BUILD_WITH_BACKDROPS => 0.9,
-        Material::Acrylic => 0.3,
+        Material::Acrylic if dark => 0.5,
+        // Over a dark desktop it would be too gray for dark text.
+        Material::Acrylic => 0.75,
         Material::Mica | Material::MicaAlt => 0.0,
     }
 }

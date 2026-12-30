@@ -376,7 +376,8 @@ impl Ui {
     fn theme(&self) -> Theme {
         let wanted = self.settings.material;
         let shown = if win::has_material(wanted) && win::transparency_is_on() { wanted } else { Material::Opaque };
-        Theme::new(self.is_dark()).on(shown, win::tint_over(shown))
+        let dark = self.is_dark();
+        Theme::new(dark).on(shown, win::tint_over(shown, dark))
     }
 
     fn is_dark(&self) -> bool {
@@ -1189,7 +1190,7 @@ impl Ui {
         let current = if self.view.page == Page::Provider { Page::Providers } else { self.view.page };
         let entries = MENU_ITEMS.iter().flat_map(|(page, title, symbol)| {
             let (page, on) = (*page, *page == current);
-            let label = group_label(page).filter(|_| wide).map(|text| small(t, text).px(u(12.)).pt(u(10.)).pb(u(2.)).into_any_element());
+            let label = group_label(page).filter(|_| wide).map(|text| small(t, text).text_color(t.muted).px(u(12.)).pt(u(10.)).pb(u(2.)).into_any_element());
             let entry = line(12.)
                 .id(*title)
                 .role(Role::Tab)

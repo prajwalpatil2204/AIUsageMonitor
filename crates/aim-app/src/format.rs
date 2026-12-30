@@ -236,8 +236,8 @@ pub struct CostText {
 pub fn cost(reported: f64, estimated: f64, requests: i64, unpriced: i64, show_estimates: bool) -> CostText {
     let hint = match unpriced {
         i64::MIN..=0 => None,
-        1 => Some("1 request has no known price".to_string()),
-        n => Some(format!("{} requests have no known price", number(n))),
+        1 => Some("1 request without a price".to_string()),
+        n => Some(format!("{} requests without a price", number(n))),
     };
     if !show_estimates {
         return if reported > 0.0 {
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(cost(2.0, 5.0, 3, 0, true).text, "$5.00");
         assert_eq!(cost(2.0, 5.0, 3, 0, false).text, "$2.00");
         assert_eq!(cost(0.0, 5.0, 3, 0, false).text, DASH);
-        assert_eq!(cost(0.0, 5.0, 3, 1, true).hint.as_deref(), Some("1 request has no known price"));
+        assert_eq!(cost(0.0, 5.0, 3, 1, true).hint.as_deref(), Some("1 request without a price"));
     }
 
     #[test]

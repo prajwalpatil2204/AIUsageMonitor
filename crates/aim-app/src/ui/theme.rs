@@ -80,7 +80,9 @@ impl Theme {
         if material == Material::Opaque {
             return self;
         }
-        Theme { material, window: self.base.opacity(tint), page: self.content.opacity(0.7), ..self }
+        // Acrylic is lighter than the page. More of it would hide the edges of the cards.
+        let page = if material == Material::Acrylic { 0.94 } else { 0.7 };
+        Theme { material, window: self.base.opacity(tint), page: self.content.opacity(page), ..self }
     }
 
     pub fn of(cx: &App) -> Theme {
