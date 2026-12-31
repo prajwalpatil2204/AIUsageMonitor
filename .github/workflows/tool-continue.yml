@@ -1,0 +1,82 @@
+name: Tool check (Continue CLI)
+
+# Installs the Continue CLI, sends one prompt to a fake model that returns fixed
+# token counts, and records the session file the CLI saves. This checks the file
+# format the Continue reader in TokenPulse depends on. It needs no account or key.
+on:
+  push:
+    branches: [feat/tool-continue-check]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  continue:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install the Continue CLI
+        shell: pwsh
+        run: |
+          npm i -g @continuedev/cli@1.5.47
+          cn --version
+
+      - name: Start the fake model
+        shell: pwsh
+        run: |
+          Start-Process -FilePath python -ArgumentList 'tools/mock-openai.py','--port','8899' -RedirectStandardOutput mock.log -RedirectStandardError mock-err.log -NoNewWindow
+          Start-Sleep -Seconds 3
+          Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8899/v1/models | Select-Object -ExpandProperty StatusCode
+
+      - name: Configure Continue to use the fake model
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:USERPROFILE '.continue'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          @'
+          name: TokenPulse check
+          version: 1.0.0
+          schema: v1
+          models:
+            - name: Fake model
+              provider: openai
+              model: mock-model
+              apiBase: http://127.0.0.1:8899/v1
+              apiKey: test-key
+              roles:
+                - chat
+          '@ | Set-Content -Path (Join-Path $dir 'config.yaml') -Encoding utf8
+
+      - name: Send one prompt
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          cn -p "Say hello." --silent *> cn.log
+          "cn exit code: $LASTEXITCODE"
+          Get-Content cn.log -Tail 40
+
+      - name: Check the saved session
+        shell: pwsh
+        run: |
+          python tools/check-continue-session.py *> session-report.txt
+          Get-Content session-report.txt
+          Get-Content mock.log -Tail 20
+
+      - name: Upload the report and the session file
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: continue-check
+          path: |
+            session-report.txt
+            cn.log
+            mock.log
+            mock-err.log
+            ~/.continue/sessions/
+          if-no-files-found: warn
