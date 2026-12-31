@@ -14,15 +14,18 @@ permissions:
 jobs:
   continue:
     runs-on: windows-latest
-    env:
-      # A folder of its own, so the check never touches a real Continue setup.
-      CONTINUE_GLOBAL_DIR: ${{ runner.temp }}\continue-home
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      - name: Use a Continue folder of its own
+        shell: pwsh
+        # A folder of its own, so the check never touches a real Continue setup.
+        run: |
+          "CONTINUE_GLOBAL_DIR=$env:RUNNER_TEMP\continue-home" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Install the Continue CLI
         shell: pwsh
