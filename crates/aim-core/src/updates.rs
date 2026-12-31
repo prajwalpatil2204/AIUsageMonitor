@@ -14,6 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const LATEST_RELEASE: &str = "https://api.github.com/repos/prajwalpatil2204/TokenPulse/releases/latest";
+
+/// Where the newest release is looked up. `TOKENPULSE_UPDATE_URL` replaces it, so the
+/// update can be tested against a local server (see tools/update-test-server.py).
+fn latest_release_url() -> String {
+    std::env::var("TOKENPULSE_UPDATE_URL")
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| LATEST_RELEASE.to_string())
+}
 /// Where the user gets the installer.
 pub const DOWNLOAD_PAGE: &str = "https://github.com/prajwalpatil2204/TokenPulse/releases/latest";
 
@@ -77,9 +87,10 @@ fn latest_version(http: &dyn HttpClient) -> Result<String> {
         tag_name: String,
     }
     // GitHub refuses requests without a user agent.
-    let response = http.get(LATEST_RELEASE, &[("User-Agent", "TokenPulse")])?;
+    let url = latest_release_url();
+    let response = http.get(&url, &[("User-Agent", "TokenPulse")])?;
     if !response.is_success() {
-        return Err(AimError::HttpStatus { status: response.status, url: LATEST_RELEASE.into() });
+        return Err(AimError::HttpStatus { status: response.status, url });
     }
     let release: Release = serde_json::from_str(&response.body)?;
     let [major, minor, patch] = numbers(&release.tag_name)
@@ -163,9 +174,10 @@ pub fn latest_installer(http: &dyn HttpClient) -> Result<Installer> {
         tag_name: String,
         assets: Vec<Asset>,
     }
-    let response = http.get(LATEST_RELEASE, &[("User-Agent", "TokenPulse")])?;
+    let url = latest_release_url();
+    let response = http.get(&url, &[("User-Agent", "TokenPulse")])?;
     if !response.is_success() {
-        return Err(AimError::HttpStatus { status: response.status, url: LATEST_RELEASE.into() });
+        return Err(AimError::HttpStatus { status: response.status, url });
     }
     let release: Release = serde_json::from_str(&response.body)?;
     let [major, minor, patch] = numbers(&release.tag_name)
