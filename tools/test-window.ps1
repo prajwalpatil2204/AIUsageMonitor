@@ -16,6 +16,15 @@ public static class Bar {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, out Rect r, uint f);
+  // True when the window fills the desktop work area (the maximized size), with a few pixels of slack.
+  public static bool Filled(IntPtr h) {
+    Rect w, area;
+    GetWindowRect(h, out w);
+    SystemParametersInfo(0x0030, 0, out area, 0); // SPI_GETWORKAREA
+    return w.R - w.L >= (area.R - area.L) - 16 && w.B - w.T >= (area.B - area.T) - 16;
+  }
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
   [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect r);
@@ -82,10 +91,10 @@ try {
   if ($window -eq [IntPtr]::Zero) { throw 'the dashboard did not open' }
   Check-Places 'normal size'
   [Bar]::Click($window, $places['maximize'][0])
-  Check 'a click maximizes the window' (Wait-Until { [Bar]::IsZoomed($window) })
+  Check 'a click maximizes the window' (Wait-Until { [Bar]::Filled($window) })
   Check-Places 'maximized'
   [Bar]::Click($window, $places['maximize'][0])
-  Check 'another click restores it' (Wait-Until { -not [Bar]::IsZoomed($window) })
+  Check 'another click restores it' (Wait-Until { -not [Bar]::Filled($window) })
   [Bar]::Click($window, $places['minimize'][0]); Start-Sleep 2
   Check 'a click minimizes it' ([Bar]::IsIconic($window))
   [void][Bar]::ShowWindow($window, 9); Start-Sleep 2
