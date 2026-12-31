@@ -5,7 +5,7 @@ name: Tool check (Continue CLI)
 # format the Continue reader in TokenPulse depends on. It needs no account or key.
 on:
   push:
-    branches: [feat/tool-continue-check]
+    branches: [feat/tool-continue-check, feat/tool-continue-reader]
   workflow_dispatch:
 
 permissions:
@@ -14,6 +14,9 @@ permissions:
 jobs:
   continue:
     runs-on: windows-latest
+    env:
+      # A folder of its own, so the check never touches a real Continue setup.
+      CONTINUE_GLOBAL_DIR: ${{ runner.temp }}\continue-home
     steps:
       - uses: actions/checkout@v7
 
@@ -37,7 +40,7 @@ jobs:
       - name: Configure Continue to use the fake model
         shell: pwsh
         run: |
-          $dir = Join-Path $env:USERPROFILE '.continue'
+          $dir = $env:CONTINUE_GLOBAL_DIR
           New-Item -ItemType Directory -Force $dir | Out-Null
           @'
           name: TokenPulse check
@@ -57,7 +60,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $config = Join-Path $env:USERPROFILE '.continue\config.yaml'
+          $config = Join-Path $env:CONTINUE_GLOBAL_DIR 'config.yaml'
           cn -p "Say hello." --config $config --verbose *> cn.log
           "cn exit code: $LASTEXITCODE"
           Get-Content cn.log -Tail 40
@@ -79,5 +82,5 @@ jobs:
             cn.log
             mock.log
             mock-err.log
-            ${{ env.USERPROFILE }}\.continue\sessions\
+            ${{ runner.temp }}\continue-home\sessions\
           if-no-files-found: warn
