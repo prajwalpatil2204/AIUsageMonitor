@@ -64,7 +64,13 @@ jobs:
         timeout-minutes: 5
         run: |
           $config = Join-Path $env:CONTINUE_GLOBAL_DIR 'config.yaml'
+          Get-Content $config
+          $env:NODE_DEBUG = 'net,http'
           cn -p "Say hello." --config $config --verbose *> cn.log
+          Remove-Item Env:NODE_DEBUG
+          $body = '{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}'
+          try { (Invoke-WebRequest -UseBasicParsing -Method Post -ContentType application/json -Body $body http://127.0.0.1:8899/v1/chat/completions).StatusCode | Out-File direct.txt } catch { $_.Exception.Message | Out-File direct.txt }
+          cn --help *> help.txt
           "cn exit code: $LASTEXITCODE"
           Get-Content cn.log -Tail 40
 
@@ -83,6 +89,8 @@ jobs:
           path: |
             session-report.txt
             cn.log
+            direct.txt
+            help.txt
             mock.log
             mock-err.log
             ${{ runner.temp }}\continue-home\sessions\
