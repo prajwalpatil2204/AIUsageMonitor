@@ -55,6 +55,13 @@ public static class Bar {
 "@
 [void][Bar]::SetProcessDPIAware()
 $script:failed = $false
+# Polls until the test is true, so a slow repaint on the runner is not a failure.
+function Wait-Until([scriptblock]$Test, [int]$Seconds = 10) {
+  $end = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $end) { if (& $Test) { return $true }; Start-Sleep -Milliseconds 250 }
+  return $false
+}
+
 function Check([string]$What, [bool]$Ok) {
   if ($Ok) { "ok $What" } else { "FAILED $What"; $script:failed = $true }
 }
@@ -74,11 +81,11 @@ try {
   $window = [Bar]::Find($app.Id)
   if ($window -eq [IntPtr]::Zero) { throw 'the dashboard did not open' }
   Check-Places 'normal size'
-  [Bar]::Click($window, $places['maximize'][0]); Start-Sleep 2
-  Check 'a click maximizes the window' ([Bar]::IsZoomed($window))
+  [Bar]::Click($window, $places['maximize'][0])
+  Check 'a click maximizes the window' (Wait-Until { [Bar]::IsZoomed($window) })
   Check-Places 'maximized'
-  [Bar]::Click($window, $places['maximize'][0]); Start-Sleep 2
-  Check 'another click restores it' (-not [Bar]::IsZoomed($window))
+  [Bar]::Click($window, $places['maximize'][0])
+  Check 'another click restores it' (Wait-Until { -not [Bar]::IsZoomed($window) })
   [Bar]::Click($window, $places['minimize'][0]); Start-Sleep 2
   Check 'a click minimizes it' ([Bar]::IsIconic($window))
   [void][Bar]::ShowWindow($window, 9); Start-Sleep 2
