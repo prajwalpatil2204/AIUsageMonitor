@@ -57,7 +57,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          cn -p "Say hello." --silent *> cn.log
+          $config = Join-Path $env:USERPROFILE '.continue\config.yaml'
+          cn -p "Say hello." --config $config --verbose *> cn.log
           "cn exit code: $LASTEXITCODE"
           Get-Content cn.log -Tail 40
 
@@ -78,5 +79,5 @@ jobs:
             cn.log
             mock.log
             mock-err.log
-            ~/.continue/sessions/
+            ${{ env.USERPROFILE }}\.continue\sessions\
           if-no-files-found: warn
