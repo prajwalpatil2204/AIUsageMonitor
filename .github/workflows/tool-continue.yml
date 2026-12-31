@@ -33,13 +33,6 @@ jobs:
           npm i -g @continuedev/cli@1.5.47
           cn --version
 
-      - name: Start the fake model
-        shell: pwsh
-        run: |
-          Start-Process -FilePath python -ArgumentList 'tools/mock-openai.py','--port','8899' -RedirectStandardOutput mock.log -RedirectStandardError mock-err.log -NoNewWindow
-          Start-Sleep -Seconds 3
-          Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8899/v1/models | Select-Object -ExpandProperty StatusCode
-
       - name: Configure Continue to use the fake model
         shell: pwsh
         run: |
@@ -63,11 +56,14 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
+          # The fake model must run in this same step: processes end with their step.
+          $mock = Start-Process -FilePath python -ArgumentList 'tools/mock-openai.py','--port','8899' -PassThru -RedirectStandardOutput mock.log -RedirectStandardError mock-err.log -NoNewWindow
+          Start-Sleep -Seconds 3
           $config = Join-Path $env:CONTINUE_GLOBAL_DIR 'config.yaml'
           Get-Content $config
-          $env:NODE_DEBUG = 'net,http'
           cn -p "Say hello." --config $config --verbose *> cn.log
           Remove-Item Env:NODE_DEBUG
+          Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
           $body = '{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}'
           try { (Invoke-WebRequest -UseBasicParsing -Method Post -ContentType application/json -Body $body http://127.0.0.1:8899/v1/chat/completions).StatusCode | Out-File direct.txt } catch { $_.Exception.Message | Out-File direct.txt }
           cn --help *> help.txt
