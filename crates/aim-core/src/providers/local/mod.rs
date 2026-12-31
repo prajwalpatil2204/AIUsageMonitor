@@ -23,6 +23,7 @@ mod kimi;
 mod pi;
 mod qwen;
 mod vscode_tasks;
+mod zed;
 
 pub const TOOLS: &[&LocalTool] = &[
     &gemini::TOOL,
@@ -35,6 +36,7 @@ pub const TOOLS: &[&LocalTool] = &[
     &kilo::TOOL,
     &pi::TOOL,
     &continue_dev::TOOL,
+    &zed::TOOL,
 ];
 
 const UNKNOWN: &str = "unknown";
