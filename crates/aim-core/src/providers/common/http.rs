@@ -24,6 +24,13 @@ impl HttpResponse {
 pub trait HttpClient: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse>;
     fn post_json(&self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<HttpResponse>;
+    /// The raw body of a file, for downloads. Bodies larger than `limit` are refused.
+    fn get_bytes(&self, url: &str, _headers: &[(&str, &str)], _limit: u64) -> Result<Vec<u8>> {
+        Err(AimError::UnsupportedPlatform(format!(
+            "downloads are only available in the Windows build: {}",
+            redact_url(url)
+        )))
+    }
     fn name(&self) -> &'static str;
 }
 
@@ -84,6 +91,22 @@ pub fn redact_url(url: &str) -> String {
 
 #[cfg(windows)]
 impl HttpClient for UreqClient {
+    fn get_bytes(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Vec<u8>> {
+        let mut req = self.agent().get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        match req.call() {
+            Ok(mut resp) => resp
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_to_vec()
+                .map_err(|e| AimError::Http(format!("reading {}: {e}", redact_url(url)))),
+            Err(e) => Err(map_ureq_error(url, e)),
+        }
+    }
+
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse> {
         let mut req = self.agent().get(url);
         for (k, v) in headers {

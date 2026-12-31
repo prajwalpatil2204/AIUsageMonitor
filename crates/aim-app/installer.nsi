@@ -116,6 +116,14 @@ Section "Install"
 
   ; Uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; The app's own update runs this installer with /relaunch: start the new version.
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/relaunch" $R1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\${EXEFILE}"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

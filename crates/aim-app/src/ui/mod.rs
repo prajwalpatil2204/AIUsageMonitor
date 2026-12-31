@@ -439,7 +439,10 @@ impl Ui {
             }
             Collect => self.collect(None),
             ToggleAutostart => self.on_change("autostart", Change::On(!win::autostart_enabled()), cx),
-            GetUpdate => win::open(aim_core::updates::DOWNLOAD_PAGE),
+            GetUpdate => match aim_core::updates::ready_installer() {
+                Some(_) => self.install_update(cx),
+                None => win::open(aim_core::updates::DOWNLOAD_PAGE),
+            },
             Quit => self.quit(cx),
         }
     }
@@ -457,6 +460,15 @@ impl Ui {
 
     fn new_version(&self) -> Option<&str> {
         self.update.as_deref().filter(|_| self.settings.check_for_updates)
+    }
+
+    /// Runs the downloaded installer. It replaces the app and starts it again.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some((_, path)) = aim_core::updates::ready_installer() else { return };
+        match win::run_installer_silently(&path) {
+            Ok(()) => self.quit(cx),
+            Err(e) => self.notice = views::tag(format!("The update could not be started: {e}"), Tone::Danger),
+        }
     }
 
     fn quit(&mut self, cx: &mut Context<Self>) {
@@ -1333,9 +1345,24 @@ impl Render for Ui {
         let room = width - if wide { MENU } else { MENU_ICONS } - 12. - 2. * EDGE;
 
         let update = self.new_version().map(|version| {
-            let text = format!("Version {version} is available. You have version {}.", aim_core::APP_VERSION);
-            let get = button("get", "Get it").small().on(t, |_, _| win::open(aim_core::updates::DOWNLOAD_PAGE));
-            banner(t, &Tag { text, tone: Tone::Info }, Some(get))
+            use aim_core::updates::Progress;
+            let (text, action) = match aim_core::updates::progress(version) {
+                Some(Progress::Ready(_)) => (
+                    format!("Version {version} is ready. Restart to finish the update: TokenPulse opens again by itself."),
+                    Some(button("install", "Restart to update").small().primary().on(t, |_, cx| {
+                        with_ui(cx, |ui, cx| ui.install_update(cx))
+                    })),
+                ),
+                Some(Progress::Failed) => (
+                    format!("Version {version} could not be downloaded automatically. You have version {}.", aim_core::APP_VERSION),
+                    Some(button("get", "Get it").small().on(t, |_, _| win::open(aim_core::updates::DOWNLOAD_PAGE))),
+                ),
+                _ => (
+                    format!("Version {version} is available. It downloads in the background. You have version {}.", aim_core::APP_VERSION),
+                    None,
+                ),
+            };
+            banner(t, &Tag { text, tone: Tone::Info }, action)
         });
         let notice = (!self.notice.text.is_empty()).then(|| banner(t, &self.notice, None));
         let has_messages = update.is_some() || notice.is_some();
