@@ -34,6 +34,7 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # network.
 [target.'cfg(windows)'.dependencies]
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"

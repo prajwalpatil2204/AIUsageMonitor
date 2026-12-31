@@ -518,6 +518,12 @@ pub fn toggle_maximize(handle: isize) {
     let _ = unsafe { ShowWindow(hwnd, command) };
 }
 
+/// Runs a downloaded installer without its windows. It stops this app, updates
+/// it, and starts it again (`/relaunch`, see installer.nsi).
+pub fn run_installer_silently(path: &Path) -> std::result::Result<(), String> {
+    std::process::Command::new(path).args(["/S", "/relaunch"]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Sends the same message as the system close button, so the close and
 /// close-to-tray rules apply.
 pub fn close(handle: isize) {

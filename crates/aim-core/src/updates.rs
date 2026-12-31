@@ -5,11 +5,13 @@
 
 use crate::db::Database;
 use crate::error::{AimError, Result};
-use crate::providers::common::http::HttpClient;
+use crate::providers::common::http::{HttpClient, UreqClient};
 use crate::util_time::parse_ts;
 use crate::APP_VERSION;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const LATEST_RELEASE: &str = "https://api.github.com/repos/prajwalpatil2204/TokenPulse/releases/latest";
 /// Where the user gets the installer.
@@ -95,6 +97,163 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
     parts?.try_into().ok()
 }
 
+// ---------------------------------------------------------------------------
+// The installer, downloaded in the background
+// ---------------------------------------------------------------------------
+
+/// Largest installer accepted. A bigger download is refused.
+const MAX_INSTALLER_BYTES: u64 = 200 * 1024 * 1024;
+/// The connection is only used for the download, so it may take longer.
+const DOWNLOAD_TIMEOUT_SECS: u64 = 120;
+
+/// The installer of the newest release, as GitHub describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installer {
+    pub version: String,
+    pub url: String,
+    /// Lower-case hex, from the digest GitHub lists for the file.
+    pub sha256: String,
+}
+
+/// Where the installer of one version stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    Downloading,
+    Ready(PathBuf),
+    Failed,
+}
+
+/// Only the newest version is kept, so one entry is enough.
+static PROGRESS: Mutex<Option<(String, Progress)>> = Mutex::new(None);
+
+/// The version and file of an installer that can be run now.
+pub fn ready_installer() -> Option<(String, PathBuf)> {
+    match PROGRESS.lock().ok()?.clone()? {
+        (version, Progress::Ready(path)) => Some((version, path)),
+        _ => None,
+    }
+}
+
+/// How far the download of `version` has got, if it was started.
+pub fn progress(version: &str) -> Option<Progress> {
+    let guard = PROGRESS.lock().ok()?;
+    guard.as_ref().filter(|(known, _)| known == version).map(|(_, state)| state.clone())
+}
+
+fn set_progress(version: &str, state: Progress) {
+    if let Ok(mut guard) = PROGRESS.lock() {
+        *guard = Some((version.to_string(), state));
+    }
+}
+
+pub fn installer_name(version: &str) -> String {
+    format!("TokenPulse_{version}_x64-setup.exe")
+}
+
+/// Reads the newest release: its installer, and GitHub's checksum for it.
+pub fn latest_installer(http: &dyn HttpClient) -> Result<Installer> {
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+        browser_download_url: String,
+        digest: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        assets: Vec<Asset>,
+    }
+    let response = http.get(LATEST_RELEASE, &[("User-Agent", "TokenPulse")])?;
+    if !response.is_success() {
+        return Err(AimError::HttpStatus { status: response.status, url: LATEST_RELEASE.into() });
+    }
+    let release: Release = serde_json::from_str(&response.body)?;
+    let [major, minor, patch] = numbers(&release.tag_name)
+        .ok_or_else(|| AimError::InvalidData("the newest release has no version number".into()))?;
+    let version = format!("{major}.{minor}.{patch}");
+    let wanted = installer_name(&version);
+    let asset = release
+        .assets
+        .into_iter()
+        .find(|asset| asset.name == wanted)
+        .ok_or_else(|| AimError::InvalidData(format!("the newest release has no {wanted}")))?;
+    let sha256 = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .ok_or_else(|| AimError::InvalidData("GitHub gives no checksum for the installer".into()))?;
+    Ok(Installer { version, url: asset.browser_download_url, sha256: sha256.to_ascii_lowercase() })
+}
+
+/// Downloads the installer into `dir`. The file is kept only when its checksum
+/// matches the one GitHub lists.
+pub fn download(http: &dyn HttpClient, dir: &Path, installer: &Installer) -> Result<PathBuf> {
+    let bytes = http.get_bytes(&installer.url, &[("User-Agent", "TokenPulse")], MAX_INSTALLER_BYTES)?;
+    if sha256_hex(&bytes) != installer.sha256 {
+        return Err(AimError::InvalidData(
+            "the downloaded installer does not match GitHub's checksum, so it was not kept".into(),
+        ));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| AimError::io(dir, e))?;
+    let name = installer_name(&installer.version);
+    let path = dir.join(&name);
+    let partial = dir.join(format!("{name}.part"));
+    std::fs::write(&partial, &bytes).map_err(|e| AimError::io(&partial, e))?;
+    std::fs::rename(&partial, &path).map_err(|e| AimError::io(&path, e))?;
+    Ok(path)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Downloads the installer of `version` in the background. Does nothing when it
+/// is already here, or when it was tried and failed (the next start tries again).
+/// `changed` is called when the outcome is known.
+pub fn start_download(version: &str, dir: PathBuf, changed: fn()) {
+    if progress(version).is_some() {
+        return;
+    }
+    set_progress(version, Progress::Downloading);
+    let version = version.to_string();
+    std::thread::spawn(move || {
+        let http = UreqClient::new(DOWNLOAD_TIMEOUT_SECS);
+        let outcome = latest_installer(&http).and_then(|installer| {
+            if installer.version != version {
+                return Err(AimError::InvalidData("a newer release came out during the download".into()));
+            }
+            download(&http, &dir, &installer)
+        });
+        match outcome {
+            Ok(path) => {
+                remove_other_installers(&dir, &path);
+                tracing::info!(version = %version, "update downloaded");
+                set_progress(&version, Progress::Ready(path));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "update download failed");
+                set_progress(&version, Progress::Failed);
+            }
+        }
+        changed();
+    });
+}
+
+/// Removes installers and partial downloads of other versions.
+fn remove_other_installers(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        let ours = file.starts_with("TokenPulse_") && (file.ends_with("_x64-setup.exe") || file.ends_with(".part"));
+        if ours && path.as_path() != keep {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +289,26 @@ mod tests {
         assert_eq!(check_if_due(&db, &http, at("28T12:00")).unwrap(), None);
         assert_eq!(http.request_count(), 2);
         assert_eq!(available(&db).as_deref(), Some("999.1.0"));
+    }
+
+    #[test]
+    fn the_installer_of_the_newest_release_comes_with_its_checksum() {
+        let body = r#"{"tag_name":"v999.1.0","assets":[{"name":"TokenPulse_999.1.0_x64-setup.exe","browser_download_url":"https://example.invalid/setup.exe","digest":"sha256:ABCDEF"}]}"#;
+        let installer = latest_installer(&answer(200, body)).unwrap();
+        assert_eq!(installer.version, "999.1.0");
+        assert_eq!(installer.url, "https://example.invalid/setup.exe");
+        assert_eq!(installer.sha256, "abcdef");
+    }
+
+    #[test]
+    fn an_installer_without_a_checksum_is_not_used() {
+        let body = r#"{"tag_name":"v999.1.0","assets":[{"name":"TokenPulse_999.1.0_x64-setup.exe","browser_download_url":"https://example.invalid/setup.exe"}]}"#;
+        assert!(latest_installer(&answer(200, body)).is_err());
+    }
+
+    #[test]
+    fn the_checksum_is_sha256() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     #[test]
