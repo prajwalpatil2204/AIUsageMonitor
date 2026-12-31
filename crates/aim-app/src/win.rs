@@ -44,9 +44,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetMessageW, GetWindowRect, IsIconic, MessageBoxW, PeekMessageW, PostThreadMessageW, SetWindowPos,
-    HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOWNORMAL, WM_HOTKEY, WM_QUIT,
+    GetCursorPos, GetMessageW, GetWindowRect, IsIconic, IsZoomed, MessageBoxW, PeekMessageW, PostMessageW,
+    PostThreadMessageW, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MSG, PM_NOREMOVE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WM_CLOSE, WM_HOTKEY, WM_QUIT,
 };
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
@@ -504,6 +505,29 @@ pub fn rect_of(hwnd: HWND) -> Option<RECT> {
 /// True while a window is only a button on the taskbar.
 pub fn is_minimized(handle: isize) -> bool {
     unsafe { IsIconic(HWND(handle as *mut _)) }.as_bool()
+}
+
+/// The caption buttons call these, so they work whatever the window's hit test reports.
+pub fn minimize(handle: isize) {
+    let _ = unsafe { ShowWindow(HWND(handle as *mut _), SW_MINIMIZE) };
+}
+
+pub fn toggle_maximize(handle: isize) {
+    let hwnd = HWND(handle as *mut _);
+    let command = if unsafe { IsZoomed(hwnd) }.as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
+    let _ = unsafe { ShowWindow(hwnd, command) };
+}
+
+/// Runs a downloaded installer without its windows. It stops this app, updates
+/// it, and starts it again (`/relaunch`, see installer.nsi).
+pub fn run_installer_silently(path: &Path) -> std::result::Result<(), String> {
+    std::process::Command::new(path).args(["/S", "/relaunch"]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Sends the same message as the system close button, so the close and
+/// close-to-tray rules apply.
+pub fn close(handle: isize) {
+    let _ = unsafe { PostMessageW(Some(HWND(handle as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
 // ---------------------------------------------------------------------------

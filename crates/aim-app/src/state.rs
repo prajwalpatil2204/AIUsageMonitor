@@ -199,6 +199,10 @@ fn look_for_update(state: &AppState, notify: bool) {
         Ok(None) => {}
         Err(e) => tracing::info!(error = %e, "update check failed"),
     }
+    // Keep the newest installer ready, so the update can be installed at once.
+    if let Some(version) = Database::open(&state.db_path).ok().and_then(|db| aim_core::updates::available(&db)) {
+        aim_core::updates::start_download(&version, state.env.app_data_dir().join("updates"), state.on_change);
+    }
 }
 
 pub fn start_background_workers(state: &Arc<AppState>) {
