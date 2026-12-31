@@ -1,0 +1,39 @@
+name: Lint
+
+# Reports Clippy warnings for the Rust code. It does not block merges yet:
+# read the report, fix what matters, then turn the step into a hard check.
+on:
+  push:
+    branches: [feat/devtools-lint]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clippy:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy report
+        continue-on-error: true
+        run: cargo clippy --workspace --locked --all-targets --message-format=short 2> clippy.txt; type clippy.txt | Select-Object -Last 3
+
+      - name: Upload report
+        uses: actions/upload-artifact@v7
+        with:
+          name: clippy-report
+          path: clippy.txt
+          if-no-files-found: warn
