@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod antigravity;
+mod continue_dev;
 mod copilot_cli;
 mod gemini;
 mod kilo;
@@ -33,6 +34,7 @@ pub const TOOLS: &[&LocalTool] = &[
     &vscode_tasks::ROO,
     &kilo::TOOL,
     &pi::TOOL,
+    &continue_dev::TOOL,
 ];
 
 const UNKNOWN: &str = "unknown";
