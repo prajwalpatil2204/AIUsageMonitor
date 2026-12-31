@@ -1320,7 +1320,6 @@ impl Ui {
                     .flex_1()
                     .h_full()
                     .pl(u(12.))
-                    .window_control_area(WindowControlArea::Drag)
                     .child(img(logo()).flex_none().size(u(16.)))
                     .child(div().text_size(u(12.)).text_color(t.muted).child(aim_core::APP_NAME)),
             )
