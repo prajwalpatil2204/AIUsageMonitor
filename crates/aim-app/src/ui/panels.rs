@@ -6,7 +6,9 @@
 //! functions here only run between its tasks, see `later`.
 
 use super::post;
-use super::types::{Fact, Ring};
+#[cfg(windows)]
+use super::types::Fact;
+use super::types::Ring;
 #[cfg(windows)]
 use crate::overlay::Overlay;
 use crate::overlay;

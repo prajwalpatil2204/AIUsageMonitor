@@ -28,7 +28,7 @@ mod win;
 #[cfg(unix)]
 mod platform_stubs;
 #[cfg(unix)]
-use platform_stubs::{native, overlay, rings};
+use platform_stubs::{native, overlay};
 #[cfg(unix)]
 #[path = "tray_linux.rs"]
 mod tray;

@@ -52,6 +52,9 @@ jobs:
       - name: The app on Wayland opens its window, registers its tray icon and keeps running
         run: bash tools/linux-smoke.sh target/debug/tokenpulse wayland
 
+      - name: Without a tray icon host, closing the window keeps the app running and says so
+        run: bash tools/linux-smoke-notray.sh target/debug/tokenpulse
+
   package:
     # Builds the release binary and the two Linux packages. Runs only when the
     # build job passed. The packages are uploaded as workflow artifacts; they do

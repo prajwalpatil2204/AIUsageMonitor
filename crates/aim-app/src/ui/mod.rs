@@ -17,6 +17,7 @@ mod widgets;
 use crate::backend::{self, ProviderDetail, ProviderInfo};
 use crate::format as f;
 use crate::overlay;
+#[cfg(windows)]
 use crate::rings;
 use crate::state::{monitor_status, run_collection, start_background_workers, AppState};
 use crate::tray;
@@ -665,6 +666,16 @@ impl Ui {
         self.close_main(cx);
         if !self.settings.close_to_tray {
             self.quit(cx);
+            return;
+        }
+        // On Linux the icon may be missing (GNOME without the AppIndicator extension).
+        // Then the app keeps running with no visible sign, so say so.
+        #[cfg(not(windows))]
+        if !tray::host_available() {
+            let _ = win::toast(
+                "TokenPulse is still running",
+                "This desktop shows no tray icon, so start TokenPulse again to open the dashboard.",
+            );
         }
     }
 

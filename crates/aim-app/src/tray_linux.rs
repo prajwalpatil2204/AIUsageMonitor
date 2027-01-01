@@ -121,3 +121,22 @@ impl Drop for Tray {
         let _ = self.handle.shutdown();
     }
 }
+
+/// Whether the desktop has a tray host. KDE has one; GNOME needs the AppIndicator
+/// extension. Without one, the icon cannot be seen, so the app says so when its
+/// window closes.
+pub fn host_available() -> bool {
+    let check = || -> zbus::Result<bool> {
+        let connection = zbus::blocking::Connection::session()?;
+        let reply = connection.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &"org.kde.StatusNotifierWatcher",
+        )?;
+        reply.body().deserialize::<bool>()
+    };
+    // If the bus cannot be asked, assume there is a host: no message is shown then.
+    check().unwrap_or(true)
+}

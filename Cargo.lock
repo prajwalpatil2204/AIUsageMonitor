@@ -5700,6 +5700,7 @@ dependencies = [
  "unicode-segmentation",
  "windows 0.101.0",
  "winresource",
+ "zbus 5.19.3",
 ]
 
 [[package]]
