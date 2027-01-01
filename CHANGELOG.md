@@ -3,6 +3,13 @@
 All notable changes to TokenPulse are documented here. Until 1.3.0 the app was
 called AI Usage Monitor; the entries below keep that name.
 
+## [1.6.2] — 2027-01-01
+
+### Changed
+
+- No change to the app itself. This version is published to test the in-app update
+  from 1.6.1.
+
 ## [1.6.1] — 2026-12-31
 
 ### Fixed
