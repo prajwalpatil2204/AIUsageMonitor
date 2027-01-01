@@ -42,7 +42,9 @@ jobs:
         run: cargo build -p tokenpulse --locked
 
       - name: Install the tray test helper
-        run: python3 -m pip install --user --break-system-packages dbus-next
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-dbus-next
+          python3 -c "import dbus_next; print('dbus-next', dbus_next.__file__)"
 
       - name: The app on X11 opens its window, registers its tray icon and keeps running
         run: bash tools/linux-smoke.sh target/debug/tokenpulse x11
