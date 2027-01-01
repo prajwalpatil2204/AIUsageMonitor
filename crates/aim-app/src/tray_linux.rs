@@ -43,11 +43,6 @@ fn run(command: Command) {
     }
 }
 
-/// Ends the app, as Exit in the menu does.
-pub fn quit() {
-    run(Command::Quit);
-}
-
 struct Icon {
     shown: Shown,
 }

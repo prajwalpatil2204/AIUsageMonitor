@@ -55,6 +55,7 @@ const RELOAD_TICKS: u32 = 6;
 /// How often the rings follow changes of the taskbar that Windows does not announce.
 const RINGS_CHECK: Duration = Duration::from_secs(1);
 /// How long the pointer rests on a ring before the info box appears.
+#[cfg(windows)]
 const HINT_DELAY: Duration = Duration::from_millis(350);
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const NOTICE_TIME: Duration = Duration::from_secs(8);
@@ -106,6 +107,7 @@ fn request_toggle_overlay() {
 }
 
 /// Moves the rings to the free room on the taskbar. Can be called from any thread.
+#[cfg(windows)]
 fn request_place_rings() {
     post(|_, cx| panels::later(cx, |p| p.place_rings()));
 }
@@ -266,6 +268,7 @@ struct Ui {
     /// A newer version of the app.
     update: Option<String>,
     /// Provider under the pointer and the middle of its ring.
+    #[cfg(windows)]
     hovered: Option<(String, f64)>,
 
     loading: bool,
@@ -277,6 +280,7 @@ struct Ui {
     ticks: u32,
     // Timers. Dropping one stops it.
     rings_check: Option<Task<()>>,
+    #[cfg(windows)]
     hint_delay: Option<Task<()>>,
     notice_time: Option<Task<()>>,
     save: Option<Task<()>>,
@@ -307,6 +311,7 @@ impl Ui {
             tokens_today: HashMap::new(),
             pace: HashMap::new(),
             update: None,
+            #[cfg(windows)]
             hovered: None,
             loading: false,
             reload_again: false,
@@ -314,6 +319,7 @@ impl Ui {
             visit: 0,
             ticks: 0,
             rings_check: None,
+            #[cfg(windows)]
             hint_delay: None,
             notice_time: None,
             save: None,
@@ -492,6 +498,7 @@ impl Ui {
         self.on_change("overlay", Change::On(on), cx);
     }
 
+    #[cfg(windows)]
     fn on_overlay(&mut self, event: overlay::Event, cx: &mut Context<Self>) {
         use overlay::Event::*;
         match event {
@@ -587,6 +594,7 @@ impl Ui {
         panels::later(cx, move |p| p.show_rings(list, settings));
     }
 
+    #[cfg(windows)]
     fn on_ring(&mut self, event: rings::Event, cx: &mut Context<Self>) {
         match event {
             rings::Event::Entered(id, center) => {
@@ -606,6 +614,7 @@ impl Ui {
     }
 
     /// Shows every limit of the provider under the pointer.
+    #[cfg(windows)]
     fn show_hint(&self, cx: &App) {
         let (Some((id, center)), Some(overview)) = (&self.hovered, &self.overview) else { return };
         let Some(block) = overview.providers.iter().find(|p| p.provider_id == *id) else { return };

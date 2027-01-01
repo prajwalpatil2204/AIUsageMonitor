@@ -25,7 +25,7 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 unicode-segmentation = "1"
 # Draws the dashboard. Pinned, because its minor versions change the interface.
 gpui = { version = "=0.3.0", default-features = false }
-gpui_platform = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 
 # Linux: tray icon (StatusNotifierItem over D-Bus, no C libraries).
 [target.'cfg(unix)'.dependencies]

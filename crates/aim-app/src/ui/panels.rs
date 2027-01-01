@@ -202,7 +202,4 @@ impl Panels {
 
     pub fn place_rings(&mut self) {}
 
-    pub fn show_hint(&mut self, _name: &str, _lines: &[Fact], _dark: bool, _center: f64) {}
-
-    pub fn hide_hint(&mut self) {}
 }
