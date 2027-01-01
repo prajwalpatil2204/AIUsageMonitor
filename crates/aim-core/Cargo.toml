@@ -34,7 +34,17 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # network.
 [target.'cfg(windows)'.dependencies]
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
-sha2 = "0.11"
+
+# Linux: rustls with the system certificates (platform-verifier).
+[target.'cfg(unix)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+# Linux secret store (encrypted file).
+chacha20poly1305 = "0.10"
+base64 = "0.23"
+getrandom = "0.3"
+
+[dependencies.sha2]
+version = "0.11"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"

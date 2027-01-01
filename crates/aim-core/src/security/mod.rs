@@ -67,7 +67,18 @@ pub fn default_secret_store(app_data_dir: &std::path::Path) -> Box<dyn SecretSto
     {
         Box::new(windows_dpapi::DpapiSecretStore::new(app_data_dir.join("secrets.dpapi")))
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        match linux_file::LinuxSecretStore::open(&app_data_dir.join("secrets")) {
+            Ok(store) => Box::new(store),
+            Err(e) => {
+                // Without the file the keys would be lost on exit, so say so.
+                tracing::error!(error = %e, "the secret store could not be opened; keys last this session only");
+                Box::new(MemorySecretStore::new())
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = app_data_dir;
         Box::new(MemorySecretStore::new())
@@ -99,6 +110,9 @@ pub fn migrate_legacy_secret_refs(store: &dyn SecretStore) -> crate::error::Resu
 pub fn secret_ref_for(provider_id: &str) -> String {
     format!("tokenpulse/{provider_id}")
 }
+
+#[cfg(unix)]
+pub mod linux_file;
 
 #[cfg(windows)]
 pub mod windows_dpapi {
