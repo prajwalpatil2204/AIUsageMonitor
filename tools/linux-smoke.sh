@@ -26,6 +26,7 @@ fail() { echo "FAIL: $*"; echo "----- app log -----"; cat "$LOG" 2>/dev/null; ex
 cleanup() {
   [ -n "${APP:-}" ] && kill "$APP" 2>/dev/null
   [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null
+  [ -n "${XSERVER:-}" ] && kill "$XSERVER" 2>/dev/null
   [ -n "${WATCHER:-}" ] && kill "$WATCHER" 2>/dev/null
 }
 trap cleanup EXIT
@@ -37,13 +38,18 @@ if [ "$MODE" = x11 ]; then
   unset WAYLAND_DISPLAY
   sleep 2
 elif [ "$MODE" = wayland ]; then
-  unset DISPLAY
+  # The compositor runs in a window of its own virtual X display, because its
+  # headless backend has no input seat, and the app needs one.
+  Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+  XSERVER=$!
+  sleep 2
   export WAYLAND_DISPLAY=tp-wayland-0
-  weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" \
-    --idle-time=0 --no-config --debug >"$WORK/weston.log" 2>&1 &
+  DISPLAY=:98 weston --backend=x11-backend.so --renderer=pixman --width=1024 --height=700 \
+    --socket="$WAYLAND_DISPLAY" --idle-time=0 --no-config --debug >"$WORK/weston.log" 2>&1 &
   SERVER=$!
   for i in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 1; done
-  [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || fail "the Wayland compositor did not start"
+  [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || { cat "$WORK/weston.log"; fail "the Wayland compositor did not start"; }
+  unset DISPLAY
 else
   fail "unknown mode $MODE"
 fi
