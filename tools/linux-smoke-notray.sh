@@ -44,7 +44,7 @@ dbus-run-session -- bash -c '
   sleep 3
 
   # The user closes the window.
-  xdotool search --name "^TokenPulse$" | head -1 | xargs -I{} xdotool windowquit {}
+  python3 "$HERE/x11-close-window.py" TokenPulse
   sleep 10
 
   echo "--- app log ---"; cat "$LOG"

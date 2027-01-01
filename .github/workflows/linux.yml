@@ -43,7 +43,7 @@ jobs:
 
       - name: Install the tray test helper
         run: |
-          sudo apt-get install -y --no-install-recommends python3-dbus-next
+          sudo apt-get install -y --no-install-recommends python3-dbus-next python3-xlib
           python3 -c "import dbus_next; print('dbus-next', dbus_next.__file__)"
 
       - name: The app on X11 opens its window, registers its tray icon and keeps running
