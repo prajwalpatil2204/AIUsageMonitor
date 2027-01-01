@@ -27,7 +27,7 @@ jobs:
             libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-cursor-dev \
             libxcb-image0-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-util-dev \
             libxcb-xinput-dev libfontconfig-dev libfreetype-dev libegl-dev libvulkan-dev \
-            libasound2-dev xvfb xdotool dbus-x11 mesa-vulkan-drivers
+            libasound2-dev xvfb xdotool dbus-x11 mesa-vulkan-drivers weston jq
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -41,30 +41,14 @@ jobs:
       - name: Build (desktop app)
         run: cargo build -p tokenpulse --locked
 
-      - name: The app opens its window and keeps running
-        run: |
-          export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config" HOME="$RUNNER_TEMP/home"
-          mkdir -p "$HOME"
-          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
-          export DISPLAY=:99
-          sleep 2
-          dbus-run-session -- bash -c '
-            LOG="$RUNNER_TEMP/app.log"
-            ./target/debug/tokenpulse > "$LOG" 2>&1 &
-            APP=$!
-            found=no
-            for i in $(seq 1 60); do
-              if xdotool search --name "^TokenPulse$" >/dev/null 2>&1; then found=yes; break; fi
-              sleep 1
-            done
-            sleep 5
-            cat "$LOG"
-            if ! kill -0 "$APP" 2>/dev/null; then echo "The app exited"; exit 1; fi
-            if [ "$found" != yes ]; then echo "No TokenPulse window appeared"; exit 1; fi
-            if grep -q "could not be opened" "$LOG"; then echo "The dashboard failed to open"; exit 1; fi
-            kill "$APP"
-            echo "Window found and app running"
-          '
+      - name: Install the tray test helper
+        run: python3 -m pip install --user --break-system-packages dbus-next
+
+      - name: The app on X11 opens its window, registers its tray icon and keeps running
+        run: bash tools/linux-smoke.sh target/debug/tokenpulse x11
+
+      - name: The app on Wayland opens its window, registers its tray icon and keeps running
+        run: bash tools/linux-smoke.sh target/debug/tokenpulse wayland
 
   package:
     # Builds the release binary and the two Linux packages. Runs only when the
