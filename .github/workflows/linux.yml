@@ -1,7 +1,7 @@
 name: Linux build
 
-# Builds and tests the parts of TokenPulse that run on Linux. The desktop window
-# and the packages are added in later steps of the Linux port.
+# Builds and tests TokenPulse on Linux: the engine, and the desktop app (window,
+# tray icon and the Linux helpers). Packages are added in a later step.
 
 on:
   push:
@@ -13,10 +13,21 @@ permissions:
   contents: read
 
 jobs:
-  core:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install the system libraries the window needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-cursor-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-util-dev \
+            libxcb-xinput-dev libfontconfig-dev libfreetype-dev libegl-dev libvulkan-dev \
+            libasound2-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -24,5 +35,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Tests (aim-core)
+      - name: Tests (engine)
         run: cargo test -p aim-core --locked
+
+      - name: Build (desktop app)
+        run: cargo build -p tokenpulse --locked

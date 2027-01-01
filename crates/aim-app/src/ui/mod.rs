@@ -335,7 +335,7 @@ impl Ui {
         })
         .detach();
         if !win::set_shortcut(self.settings.overlay.shortcut, request_toggle_overlay) {
-            tracing::warn!("another app uses the keys of the overlay");
+            tracing::warn!("the keys of the overlay could not be registered");
         }
         if let Some((page, section)) = page {
             self.view.section = section;
@@ -1130,6 +1130,9 @@ async fn open_window(ui: Entity<Ui>, cx: &mut AsyncApp) -> gpui::Result<(AnyWind
             ..Default::default()
         }),
         window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
+        // Linux: the app draws its own title bar, so the desktop does not add one.
+        #[cfg(not(windows))]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         ..Default::default()
     };
     let window = cx
@@ -1169,7 +1172,6 @@ fn caption(
     symbol: &'static str,
     area: WindowControlArea,
     t: &Theme,
-    action: fn(isize),
 ) -> Stateful<Div> {
     let close = matches!(area, WindowControlArea::Close);
     let hover: Hsla = if close { gpui::rgb(0xc42b1c).into() } else { t.hover() };
@@ -1184,12 +1186,35 @@ fn caption(
         .h_full()
         .text_color(t.ink)
         .hover(move |s| s.bg(hover).text_color(hover_ink))
-        .on_click(move |_, window, _| {
-            if let Some(handle) = win::handle_of(window) {
-                action(handle);
-            }
-        })
+        .on_click(move |_, window, cx| caption_action(area, window, cx))
         .child(icon(symbol, 10.))
+}
+
+/// Does what a caption button says. On Windows the system does the clicking and
+/// the window gets the same message as its close button, so the close rules apply.
+#[cfg(windows)]
+fn caption_action(area: WindowControlArea, window: &mut Window, _cx: &mut App) {
+    let Some(handle) = win::handle_of(window) else { return };
+    match area {
+        WindowControlArea::Min => win::minimize(handle),
+        WindowControlArea::Max => win::toggle_maximize(handle),
+        _ => win::close(handle),
+    }
+}
+
+/// On Linux the title bar is drawn by the app, so the app does the work itself.
+/// Closing follows the same rules as the close button of the window: the dashboard
+/// closes, and the app stays in the tray when that setting is on.
+#[cfg(not(windows))]
+fn caption_action(area: WindowControlArea, window: &mut Window, cx: &mut App) {
+    match area {
+        WindowControlArea::Min => window.minimize_window(),
+        WindowControlArea::Max => window.zoom_window(),
+        _ => {
+            with_ui(cx, |ui, cx| ui.on_closed(cx));
+            window.remove_window();
+        }
+    }
 }
 
 /// The heading that starts a group of pages in the sidebar.
@@ -1323,9 +1348,9 @@ impl Ui {
                     .child(img(logo()).flex_none().size(u(16.)))
                     .child(div().text_size(u(12.)).text_color(t.muted).child(aim_core::APP_NAME)),
             )
-            .child(caption("min", "\u{e921}", WindowControlArea::Min, t, win::minimize))
-            .child(caption("max", zoom, WindowControlArea::Max, t, win::toggle_maximize))
-            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t, win::close))
+            .child(caption("min", "\u{e921}", WindowControlArea::Min, t))
+            .child(caption("max", zoom, WindowControlArea::Max, t))
+            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t))
     }
 
     /// Moves the page by a part of what can be seen of it.
