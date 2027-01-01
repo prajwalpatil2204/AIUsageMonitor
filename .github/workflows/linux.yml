@@ -65,3 +65,45 @@ jobs:
             kill "$APP"
             echo "Window found and app running"
           '
+
+  package:
+    # Builds the release binary and the two Linux packages. Runs only when the
+    # build job passed. The packages are uploaded as workflow artifacts; they do
+    # not go to a GitHub release yet.
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the system libraries the window needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-cursor-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-util-dev \
+            libxcb-xinput-dev libfontconfig-dev libfreetype-dev libegl-dev libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the release binary
+        run: cargo build --release --locked -p tokenpulse
+
+      - name: Build the .deb and the AppImage
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          bash scripts/package-linux.sh target/release/tokenpulse "$VERSION"
+          dpkg-deb -I dist/*.deb
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenpulse-linux
+          path: dist/*
+          if-no-files-found: error
