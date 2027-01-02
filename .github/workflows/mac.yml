@@ -1,0 +1,35 @@
+name: macOS build
+
+# Builds and tests TokenPulse on macOS, on Apple silicon and on Intel.
+# Starts as a compile check; the app, the menu bar icon and the package follow.
+
+on:
+  push:
+    branches: [mac/port]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Tests of the core
+        run: cargo test -p aim-core --locked
+
+      - name: Build the app
+        run: cargo build --release --locked -p tokenpulse
