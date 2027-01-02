@@ -44,6 +44,8 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Linux secret store (encrypted file).
 chacha20poly1305 = "0.10"
+# Linux secret store (desktop keyring, Secret Service API). Pure Rust crypto.
+secret-service = { version = "6", features = ["crypto-rust"] }
 base64 = "0.23"
 getrandom = "0.3"
 

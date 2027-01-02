@@ -167,6 +167,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "ruzstd",
+ "secret-service",
  "serde",
  "serde_json",
  "sha2",
@@ -4977,6 +4978,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
+name = "secret-service"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02ce5a46d499a2841b922de2d0f11f190efe0013dbd3b9d0fd0fc2bf5a0c24d8"
+dependencies = [
+ "aes",
+ "cbc",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hkdf",
+ "hybrid-array",
+ "num",
+ "serde",
+ "sha2",
+ "zbus 6.10.0",
+ "zruntime 0.2.5",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7377,7 +7397,7 @@ dependencies = [
  "zcheapstr",
  "zocket 0.2.3",
  "zoter",
- "zruntime",
+ "zruntime 0.3.1",
 ]
 
 [[package]]
@@ -7719,6 +7739,19 @@ dependencies = [
  "libc",
  "tracing",
  "zocket 0.2.3",
+]
+
+[[package]]
+name = "zruntime"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23"
+dependencies = [
+ "futures-core",
+ "futures-io",
+ "libc",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

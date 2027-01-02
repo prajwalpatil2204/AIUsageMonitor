@@ -332,6 +332,9 @@ mod tests {
 fn install_tls_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // The post-quantum note on this function does not apply: the app only talks
+        // to the providers' own servers, which use ordinary key exchange.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
