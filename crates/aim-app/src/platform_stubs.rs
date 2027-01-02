@@ -58,8 +58,13 @@ pub mod rings {
 }
 
 pub mod native {
-    /// Windows picks the first installed font of the list. Linux uses its default.
+    /// Windows picks the first installed font of the list. Linux uses its default
+    /// (an empty name). macOS has no such fallback, so it names a font every Mac has.
     pub fn first_font(_names: &[&'static str]) -> &'static str {
-        ""
+        if cfg!(target_os = "macos") {
+            "Helvetica Neue"
+        } else {
+            ""
+        }
     }
 }
