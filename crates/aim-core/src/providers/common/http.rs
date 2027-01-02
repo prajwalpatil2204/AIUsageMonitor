@@ -57,6 +57,8 @@ impl UreqClient {
     #[cfg(any(windows, unix))]
     fn agent(&self) -> ureq::Agent {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+        #[cfg(unix)]
+        install_tls_provider();
         // Windows uses Schannel; Linux uses rustls with the system's certificates.
         // Without the matching provider `ureq` panics on every https request.
         #[cfg(windows)]
@@ -322,4 +324,14 @@ mod tests {
         assert_eq!(client.request_count(), 1);
         assert!(client.get("https://unknown.example/", &[]).is_err());
     }
+}
+
+/// Linux: TLS uses ring, which is installed as the process default once. Another
+/// install (for example by a test) is harmless and ignored.
+#[cfg(unix)]
+fn install_tls_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
 }
