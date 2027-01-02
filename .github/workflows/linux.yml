@@ -6,6 +6,7 @@ name: Linux build
 on:
   push:
     branches: [linux/port]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -139,3 +140,37 @@ jobs:
             echo -n "throw-away-password" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             cargo test -p aim-core --locked keyring_round_trip_with_a_real_keyring -- --ignored --nocapture
           '
+
+  release:
+    # A version tag, such as v1.6.3, adds the Linux packages to the draft release
+    # that build.yml prepares. Each file gets a build attestation, which lets
+    # anyone check that GitHub Actions built it here from this code.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tokenpulse-linux-*
+          path: linux
+          merge-multiple: true
+
+      - name: Check that the tag matches the version
+        run: ls linux/TokenPulse-${GITHUB_REF_NAME#v}-x86_64.AppImage linux/TokenPulse-${GITHUB_REF_NAME#v}-aarch64.AppImage
+
+      - uses: actions/attest@v4
+        with:
+          subject-path: 'linux/*'
+
+      - name: Add the packages to the draft release
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "TokenPulse ${GITHUB_REF_NAME#v}"
+          gh release upload "$GITHUB_REF_NAME" linux/* --clobber
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
