@@ -5,7 +5,8 @@
 //! collection. The dashboard window only exists while it is open, and the
 //! graphics card is only used then, which keeps memory low.
 
-#[cfg(not(windows))]
+// The Linux overlay. macOS has no overlay yet, so it is left out there.
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod linux_overlay;
 mod input;
 mod pages;
@@ -572,10 +573,14 @@ impl Ui {
         });
         #[cfg(windows)]
         panels::later(cx, move |p| p.show_overlay(content, &settings, anchor));
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             let _ = anchor;
             linux_overlay::show(cx, content);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (anchor, content);
         }
     }
 
