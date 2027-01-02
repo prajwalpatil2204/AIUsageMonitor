@@ -141,7 +141,11 @@ jobs:
         with:
           subject-path: TokenPulse_*_x64-setup.exe
 
-      - run: gh release create "$GITHUB_REF_NAME" TokenPulse_*_x64-setup.exe --draft --verify-tag --generate-notes --title "TokenPulse ${GITHUB_REF_NAME#v}"
+      # The Linux workflow may have made the draft already, so reuse it.
+      - run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "TokenPulse ${GITHUB_REF_NAME#v}"
+          gh release upload "$GITHUB_REF_NAME" TokenPulse_*_x64-setup.exe --clobber
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
