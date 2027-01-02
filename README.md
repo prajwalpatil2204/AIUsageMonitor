@@ -10,6 +10,7 @@
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/tokenpulse/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[Website](https://tokenpulse-app.vercel.app/) ·
 [Download](https://github.com/prajwalpatil2204/TokenPulse/releases/latest) ·
 [Supported tools](#supported-tools) ·
 [Privacy](#privacy) ·
