@@ -32,13 +32,12 @@ pub fn error_box(message: &str) {
     eprintln!("TokenPulse: {message}");
     let message = message.to_string();
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new()
-            .appname("TokenPulse")
-            .icon(APP_ID)
-            .summary("TokenPulse could not continue")
-            .body(&message)
-            .urgency(notify_rust::Urgency::Critical)
-            .show();
+        let mut note = notify_rust::Notification::new();
+        note.appname("TokenPulse").icon(APP_ID).summary("TokenPulse could not continue").body(&message);
+        // Urgency is a Linux notification setting; macOS has no such option.
+        #[cfg(target_os = "linux")]
+        note.urgency(notify_rust::Urgency::Critical);
+        let _ = note.show();
     });
 }
 
