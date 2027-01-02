@@ -11,6 +11,7 @@ use super::types::Fact;
 use super::types::Ring;
 #[cfg(windows)]
 use crate::overlay::Overlay;
+#[cfg(windows)]
 use crate::overlay;
 #[cfg(windows)]
 use crate::rings::{Hint, Rings};
@@ -19,7 +20,9 @@ use crate::taskbar;
 use crate::tray::{Shown, Tray};
 #[cfg(windows)]
 use crate::win;
-use aim_core::settings::{OverlaySettings, TaskbarSettings};
+#[cfg(windows)]
+use aim_core::settings::OverlaySettings;
+use aim_core::settings::TaskbarSettings;
 use gpui::App;
 use std::cell::RefCell;
 
@@ -198,8 +201,6 @@ impl Panels {
 /// On Linux these features are not there yet; the shared code still calls them.
 #[cfg(unix)]
 impl Panels {
-    pub fn show_overlay(&mut self, _content: Option<overlay::Content>, _settings: &OverlaySettings, _anchor: bool) {}
-
     pub fn show_rings(&mut self, _list: Vec<Ring>, _settings: TaskbarSettings) {}
 
     pub fn place_rings(&mut self) {}

@@ -5,6 +5,8 @@
 //! collection. The dashboard window only exists while it is open, and the
 //! graphics card is only used then, which keeps memory low.
 
+#[cfg(not(windows))]
+mod linux_overlay;
 mod input;
 mod pages;
 mod panels;
@@ -499,7 +501,6 @@ impl Ui {
         self.on_change("overlay", Change::On(on), cx);
     }
 
-    #[cfg(windows)]
     fn on_overlay(&mut self, event: overlay::Event, cx: &mut Context<Self>) {
         use overlay::Event::*;
         match event {
@@ -569,7 +570,13 @@ impl Ui {
                 scale: settings.scale,
             }
         });
+        #[cfg(windows)]
         panels::later(cx, move |p| p.show_overlay(content, &settings, anchor));
+        #[cfg(not(windows))]
+        {
+            let _ = anchor;
+            linux_overlay::show(cx, content);
+        }
     }
 
     // -------------------------------------------------------- taskbar rings

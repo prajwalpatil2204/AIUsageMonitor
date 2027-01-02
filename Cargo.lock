@@ -5689,6 +5689,7 @@ dependencies = [
  "unicode-segmentation",
  "windows 0.101.0",
  "winresource",
+ "x11rb",
  "zbus 5.19.3",
 ]
 
