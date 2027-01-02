@@ -32,6 +32,14 @@ pub fn error_box(message: &str) {
     eprintln!("TokenPulse: {message}");
     let message = message.to_string();
     std::thread::spawn(move || {
+        // No notification backend is built in on macOS, so a dialog is shown.
+        #[cfg(target_os = "macos")]
+        {
+            let text = message.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!("display alert \"TokenPulse could not continue\" message \"{text}\" as critical");
+            let _ = std::process::Command::new("osascript").args(["-e", &script]).status();
+            return;
+        }
         let mut note = notify_rust::Notification::new();
         note.appname("TokenPulse").icon(APP_ID).summary("TokenPulse could not continue").body(&message);
         // Urgency is a Linux notification setting; macOS has no such option.
@@ -180,12 +188,19 @@ fn autostart_file() -> Option<PathBuf> {
 }
 
 pub fn autostart_enabled() -> bool {
+    // Not done on macOS yet: no Login Item is set.
+    if cfg!(target_os = "macos") {
+        return false;
+    }
     autostart_file().is_some_and(|file| file.is_file())
 }
 
 /// Runs once per install. A new install starts with the app when the setting
 /// is on; an upgrade keeps what the user has.
 pub fn set_up_autostart(upgraded: bool, wanted: bool) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return Ok(());
+    }
     if wanted && !upgraded && !autostart_enabled() {
         set_autostart(true)?;
     }
@@ -193,6 +208,9 @@ pub fn set_up_autostart(upgraded: bool, wanted: bool) -> Result<()> {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return Err("start with the Mac is not available yet".into());
+    }
     let file = autostart_file().ok_or("no home folder, so the autostart entry cannot be written")?;
     if !enabled {
         return match std::fs::remove_file(&file) {
@@ -234,7 +252,8 @@ pub fn copy_text(text: &str) -> Result<()> {
 /// Opens a folder, a file or an https address with its default app.
 pub fn open(target: &str) {
     let target = target.to_string();
-    std::thread::spawn(move || match std::process::Command::new("xdg-open").arg(&target).spawn() {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::thread::spawn(move || match std::process::Command::new(opener).arg(&target).spawn() {
         Ok(mut child) => {
             let _ = child.wait();
         }

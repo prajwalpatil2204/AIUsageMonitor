@@ -1,7 +1,7 @@
 name: macOS build
 
-# Builds and tests TokenPulse on macOS, on Apple silicon and on Intel.
-# Starts as a compile check; the app, the menu bar icon and the package follow.
+# Builds and tests TokenPulse on macOS, on Apple silicon and on Intel, and packs
+# an unsigned .app in a .dmg. The .dmg is a workflow artifact.
 
 on:
   push:
@@ -17,7 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-latest, macos-15-intel]
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -33,3 +37,17 @@ jobs:
 
       - name: Build the app
         run: cargo build --release --locked -p tokenpulse
+
+      - name: Pack the app in a .dmg (unsigned)
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          bash scripts/package-macos.sh target/release/tokenpulse "$VERSION" "${{ matrix.arch }}" dist
+          ls -la dist
+          hdiutil verify dist/*.dmg
+
+      - name: Upload the .dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenpulse-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error

@@ -29,8 +29,11 @@ mod win;
 mod platform_stubs;
 #[cfg(unix)]
 use platform_stubs::{native, overlay};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "tray_linux.rs"]
+mod tray;
+#[cfg(target_os = "macos")]
+#[path = "tray_mac.rs"]
 mod tray;
 #[cfg(unix)]
 #[path = "linux.rs"]
