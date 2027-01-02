@@ -51,17 +51,22 @@ APP_PID=$!
 # The window list, from the window server: owner, layer, size.
 cat >"$WORK/windows.js" <<'JS'
 ObjC.import('CoreGraphics');
-const list = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID));
-JSON.stringify(list.filter(w => w.kCGWindowOwnerName === 'TokenPulse').map(w => ({
-  layer: w.kCGWindowLayer, w: Math.round(w.kCGWindowBounds.Width), h: Math.round(w.kCGWindowBounds.Height)
+const list = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID)) || [];
+JSON.stringify(list.filter(w => /tokenpulse/i.test(w.kCGWindowOwnerName || '')).map(w => ({
+  owner: w.kCGWindowOwnerName, layer: w.kCGWindowLayer,
+  w: Math.round(w.kCGWindowBounds.Width), h: Math.round(w.kCGWindowBounds.Height)
 })));
 JS
+
+# Runs the window query; keeps its error output for the results file.
+windows() { osascript -l JavaScript "$WORK/windows.js" 2>>"$OUT/jxa-errors.txt" || echo '[]'; }
 
 window=no; menubar=no; started=no
 for i in $(seq 1 90); do
   kill -0 "$APP_PID" 2>/dev/null || break
   grep -q "starting" "$DATA/startup.log" 2>/dev/null && started=yes
-  W=$(osascript -l JavaScript "$WORK/windows.js" 2>/dev/null || echo '[]')
+  W=$(windows)
+  echo "$W" > "$OUT/windows.json"
   echo "$W" | python3 -c "import json,sys; sys.exit(0 if any(x['layer']==0 and x['w']>=300 and x['h']>=200 for x in json.load(sys.stdin)) else 1)" && window=yes
   echo "$W" | python3 -c "import json,sys; sys.exit(0 if any(x['layer']>=25 and x['h']<=40 for x in json.load(sys.stdin)) else 1)" && menubar=yes
   [ "$window" = yes ] && [ "$menubar" = yes ] && break
@@ -72,7 +77,7 @@ sleep 5
 say "started (log says so): $started"
 say "dashboard window shown: $window"
 say "menu bar icon shown: $menubar"
-say "window list: $(osascript -l JavaScript "$WORK/windows.js" 2>/dev/null)"
+say "window list: $(windows)"
 screencapture -x "$OUT/screen.png" 2>/dev/null || say "(no screenshot)"
 
 if ! kill -0 "$APP_PID" 2>/dev/null; then
