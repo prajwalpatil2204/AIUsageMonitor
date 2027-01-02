@@ -37,9 +37,11 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 # Asks the X11 window manager to keep the overlay above other windows.
 x11rb = "0.13"
 
-# macOS: menu bar icon (NSStatusItem).
+# macOS: menu bar icon (NSStatusItem), and text. Without font-kit the window
+# opens with no text at all.
 [target.'cfg(target_os = "macos")'.dependencies]
 tray-icon = "0.29"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
