@@ -51,11 +51,16 @@ APP_PID=$!
 # The window list, from the window server: owner, layer, size.
 cat >"$WORK/windows.js" <<'JS'
 ObjC.import('CoreGraphics');
-const list = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID)) || [];
-JSON.stringify(list.filter(w => /tokenpulse/i.test(w.kCGWindowOwnerName || '')).map(w => ({
-  owner: w.kCGWindowOwnerName, layer: w.kCGWindowLayer,
-  w: Math.round(w.kCGWindowBounds.Width), h: Math.round(w.kCGWindowBounds.Height)
-})));
+const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID);
+const out = [];
+for (let i = 0; i < raw.count; i++) {
+  const w = ObjC.deepUnwrap(raw.objectAtIndex(i));
+  const owner = String(w.kCGWindowOwnerName || '');
+  if (/tokenpulse/i.test(owner)) {
+    out.push({ owner: owner, layer: w.kCGWindowLayer, w: Math.round(w.kCGWindowBounds.Width), h: Math.round(w.kCGWindowBounds.Height) });
+  }
+}
+JSON.stringify(out);
 JS
 
 # Runs the window query; keeps its error output for the results file.
