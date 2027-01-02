@@ -113,6 +113,7 @@ impl Tray {
             }
         });
 
+        tracing::info!("menu bar icon shown");
         Ok(Tray { icon: tray, update })
     }
 

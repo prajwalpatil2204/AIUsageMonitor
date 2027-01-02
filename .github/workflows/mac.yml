@@ -45,9 +45,20 @@ jobs:
           ls -la dist
           hdiutil verify dist/*.dmg
 
+      - name: Install from the .dmg and start the app
+        run: bash tools/macos-smoke.sh dist/*.dmg smoke
+
       - name: Upload the .dmg
         uses: actions/upload-artifact@v4
         with:
           name: tokenpulse-macos-${{ matrix.arch }}
           path: dist/*.dmg
           if-no-files-found: error
+
+      - name: Upload the launch test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenpulse-macos-${{ matrix.arch }}-launch-test
+          path: smoke/
+          if-no-files-found: warn
