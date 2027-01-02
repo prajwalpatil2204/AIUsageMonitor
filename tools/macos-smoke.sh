@@ -4,9 +4,8 @@
 #
 # usage: tools/macos-smoke.sh <TokenPulse-*.dmg> <output dir>
 #
-# No Accessibility permission is needed. The window list of macOS gives each
-# window's owner, layer and size: the dashboard is a normal window (layer 0),
-# and the menu bar icon is a small window on the menu bar layer (25 or above).
+# No Accessibility or Screen Recording permission is needed: the app logs when
+# its dashboard window opens and when its menu bar icon is created.
 # The app runs with a private HOME, so it never touches a real profile.
 set -u
 
@@ -25,6 +24,7 @@ finish() {
   [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null
   cp "$WORK/app.log" "$OUT/app-stdout.log" 2>/dev/null
   cp "$DATA/startup.log" "$OUT/startup.log" 2>/dev/null
+  cp "$DATA/logs/tokenpulse.log" "$OUT/tokenpulse.log" 2>/dev/null
   rm -rf "$WORK"
   exit "$1"
 }
@@ -48,41 +48,24 @@ DATA="$HOME/Library/Application Support/TokenPulse"
 "$BIN" >"$WORK/app.log" 2>&1 &
 APP_PID=$!
 
-# The window list, from the window server: owner, layer, size.
-cat >"$WORK/windows.js" <<'JS'
-ObjC.import('CoreGraphics');
-const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID);
-const out = [];
-for (let i = 0; i < raw.count; i++) {
-  const w = ObjC.deepUnwrap(raw.objectAtIndex(i));
-  const owner = String(w.kCGWindowOwnerName || '');
-  if (/tokenpulse/i.test(owner)) {
-    out.push({ owner: owner, layer: w.kCGWindowLayer, w: Math.round(w.kCGWindowBounds.Width), h: Math.round(w.kCGWindowBounds.Height) });
-  }
-}
-JSON.stringify(out);
-JS
-
-# Runs the window query; keeps its error output for the results file.
-windows() { osascript -l JavaScript "$WORK/windows.js" 2>>"$OUT/jxa-errors.txt" || echo '[]'; }
-
+# What the app logs once its window and its menu bar icon are up. macOS hides
+# other apps' windows from a script without Screen Recording permission, so the
+# app's own log is the check; the screenshot is kept as evidence.
+LOG_FILE="$DATA/logs/tokenpulse.log"
 window=no; menubar=no; started=no
-for i in $(seq 1 90); do
+for i in $(seq 1 60); do
   kill -0 "$APP_PID" 2>/dev/null || break
   grep -q "starting" "$DATA/startup.log" 2>/dev/null && started=yes
-  W=$(windows)
-  echo "$W" > "$OUT/windows.json"
-  echo "$W" | python3 -c "import json,sys; sys.exit(0 if any(x['layer']==0 and x['w']>=300 and x['h']>=200 for x in json.load(sys.stdin)) else 1)" && window=yes
-  echo "$W" | python3 -c "import json,sys; sys.exit(0 if any(x['layer']>=25 and x['h']<=40 for x in json.load(sys.stdin)) else 1)" && menubar=yes
+  grep -q "dashboard window opened" "$LOG_FILE" 2>/dev/null && window=yes
+  grep -q "menu bar icon shown" "$LOG_FILE" 2>/dev/null && menubar=yes
   [ "$window" = yes ] && [ "$menubar" = yes ] && break
   sleep 2
 done
 sleep 5
 
-say "started (log says so): $started"
-say "dashboard window shown: $window"
-say "menu bar icon shown: $menubar"
-say "window list: $(windows)"
+say "started (startup log): $started"
+say "dashboard window opened (app log): $window"
+say "menu bar icon shown (app log): $menubar"
 screencapture -x "$OUT/screen.png" 2>/dev/null || say "(no screenshot)"
 
 if ! kill -0 "$APP_PID" 2>/dev/null; then

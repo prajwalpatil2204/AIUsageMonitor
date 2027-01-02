@@ -657,6 +657,7 @@ impl Ui {
                 if let Ok((window, handle)) = opened {
                     (ui.window, ui.handle) = (Some(window), handle);
                     ui.apply_theme(cx);
+                    tracing::info!("dashboard window opened");
                 } else {
                     ui.close_main(cx);
                 }
