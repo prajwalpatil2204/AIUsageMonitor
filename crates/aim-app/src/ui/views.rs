@@ -343,6 +343,7 @@ fn ring(b: &ProviderQuotaBlock, tokens_today: i64, now: DateTime<Utc>) -> Ring {
 }
 
 /// Every limit of a provider in a few words, for the info box of its ring.
+#[cfg(windows)]
 pub fn hint(b: &ProviderQuotaBlock, tokens_today: Option<i64>, pace: Option<i64>, now: DateTime<Utc>) -> Vec<Fact> {
     let mut lines: Vec<Fact> = b
         .quotas

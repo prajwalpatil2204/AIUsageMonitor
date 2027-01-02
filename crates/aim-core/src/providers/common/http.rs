@@ -54,13 +54,19 @@ impl UreqClient {
         UreqClient { timeout_secs: timeout_secs.clamp(2, 120) }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn agent(&self) -> ureq::Agent {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        // Without this `ureq` expects Rustls, which is not compiled in, and
-        // panics on every https request.
+        #[cfg(unix)]
+        install_tls_provider();
+        // Windows uses Schannel; Linux uses rustls with the system's certificates.
+        // Without the matching provider `ureq` panics on every https request.
+        #[cfg(windows)]
+        let provider = TlsProvider::NativeTls;
+        #[cfg(unix)]
+        let provider = TlsProvider::Rustls;
         let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
+            .provider(provider)
             .root_certs(RootCerts::PlatformVerifier)
             .build();
         ureq::Agent::config_builder()
@@ -72,7 +78,7 @@ impl UreqClient {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn map_ureq_error(url: &str, err: ureq::Error) -> AimError {
     match err {
         ureq::Error::StatusCode(code) => AimError::HttpStatus { status: code, url: redact_url(url) },
@@ -89,7 +95,7 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 impl HttpClient for UreqClient {
     fn get_bytes(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Vec<u8>> {
         let mut req = self.agent().get(url);
@@ -150,7 +156,7 @@ impl HttpClient for UreqClient {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn collect_headers(resp: &ureq::http::Response<ureq::Body>) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for (name, value) in resp.headers().iter() {
@@ -165,7 +171,7 @@ fn collect_headers(resp: &ureq::http::Response<ureq::Body>) -> HashMap<String, S
 /// desktop product ships on Windows, where the implementation above is used.
 /// Returning a typed error keeps behaviour explicit instead of silently
 /// pretending a request succeeded.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 impl HttpClient for UreqClient {
     fn get(&self, url: &str, _headers: &[(&str, &str)]) -> Result<HttpResponse> {
         Err(AimError::UnsupportedPlatform(format!(
@@ -295,7 +301,7 @@ mod tests {
 
     /// The mock cannot show whether real requests are encrypted, so this looks
     /// at the first byte that reaches a local server.
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn https_requests_start_a_tls_handshake() {
         use std::io::Read;
@@ -318,4 +324,17 @@ mod tests {
         assert_eq!(client.request_count(), 1);
         assert!(client.get("https://unknown.example/", &[]).is_err());
     }
+}
+
+/// Linux: TLS uses ring, which is installed as the process default once. Another
+/// install (for example by a test) is harmless and ignored.
+#[cfg(unix)]
+fn install_tls_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // The post-quantum note on this function does not apply: the app only talks
+        // to the providers' own servers, which use ordinary key exchange.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
 }

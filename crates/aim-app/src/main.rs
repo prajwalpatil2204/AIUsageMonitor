@@ -6,19 +6,34 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
-compile_error!("TokenPulse is a Windows app; use the aim-cli crate on other systems.");
-
 mod backend;
 mod charts;
 mod format;
-mod native;
-mod overlay;
-mod rings;
 mod state;
-mod taskbar;
-mod tray;
 mod ui;
+// Windows: the full set. Linux: a tray icon, and stand-ins for the features that
+// are not on Linux yet. `win` is the Linux helper module under its usual name.
+#[cfg(windows)]
+mod native;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod rings;
+#[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod win;
+#[cfg(unix)]
+mod platform_stubs;
+#[cfg(unix)]
+use platform_stubs::{native, overlay};
+#[cfg(unix)]
+#[path = "tray_linux.rs"]
+mod tray;
+#[cfg(unix)]
+#[path = "linux.rs"]
 mod win;
 
 use aim_core::db::Database;

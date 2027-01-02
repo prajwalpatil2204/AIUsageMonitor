@@ -1,0 +1,141 @@
+name: Linux build
+
+# Builds and tests TokenPulse on Linux, then starts the desktop app on a virtual
+# display to check that its window opens and it keeps running. Packages come later.
+
+on:
+  push:
+    branches: [linux/port]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the system libraries the window needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-cursor-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-util-dev \
+            libxcb-xinput-dev libfontconfig-dev libfreetype-dev libegl-dev libvulkan-dev \
+            libasound2-dev xvfb xdotool dbus-x11 mesa-vulkan-drivers weston jq
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Tests (engine)
+        run: cargo test -p aim-core --locked
+
+      - name: Build (desktop app)
+        run: cargo build -p tokenpulse --locked
+
+      - name: Install the tray test helper
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-dbus-next python3-xlib
+          python3 -c "import dbus_next; print('dbus-next', dbus_next.__file__)"
+
+      - name: The app on X11 opens its window, registers its tray icon and keeps running
+        run: bash tools/linux-smoke.sh target/debug/tokenpulse x11
+
+      - name: The app on Wayland opens its window, registers its tray icon and keeps running
+        run: bash tools/linux-smoke.sh target/debug/tokenpulse wayland
+
+      - name: Without a tray icon host, closing the window keeps the app running and says so
+        run: bash tools/linux-smoke-notray.sh target/debug/tokenpulse
+
+  package:
+    # Builds the release binary and the packages, on the oldest Ubuntu that GitHub
+    # offers for each architecture, so the binary runs on newer systems too. Runs
+    # only when the build job passed. The packages are uploaded as workflow
+    # artifacts; they do not go to a GitHub release yet.
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            name: x86_64
+          - runner: ubuntu-22.04-arm
+            name: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the system libraries the window needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-cursor-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-util-dev \
+            libxcb-xinput-dev libfontconfig-dev libfreetype-dev libegl-dev libvulkan-dev \
+            libasound2-dev rpm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the release binary
+        run: cargo build --release --locked -p tokenpulse
+
+      - name: Build the .deb, the .rpm and the AppImage
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          bash scripts/package-linux.sh target/release/tokenpulse "$VERSION"
+          ls -la dist
+          dpkg-deb -I dist/*.deb
+          rpm -qip dist/*.rpm
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenpulse-linux-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  secrets:
+    # Runs the keyring test against a real GNOME Keyring on a private session bus.
+    # The keyring is unlocked with a throw-away password; nothing is kept.
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the keyring and the system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gnome-keyring dbus-x11 \
+            libwayland-dev libxkbcommon-dev libx11-dev libfontconfig-dev libfreetype-dev \
+            libegl-dev libvulkan-dev libasound2-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: The desktop keyring stores, reads and deletes a key
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          dbus-run-session -- bash -c '
+            set -e
+            echo -n "throw-away-password" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            cargo test -p aim-core --locked keyring_round_trip_with_a_real_keyring -- --ignored --nocapture
+          '

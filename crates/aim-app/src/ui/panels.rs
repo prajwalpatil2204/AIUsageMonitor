@@ -6,26 +6,43 @@
 //! functions here only run between its tasks, see `later`.
 
 use super::post;
-use super::types::{Fact, Ring};
-use crate::overlay::{self, Overlay};
+#[cfg(windows)]
+use super::types::Fact;
+use super::types::Ring;
+#[cfg(windows)]
+use crate::overlay::Overlay;
+#[cfg(windows)]
+use crate::overlay;
+#[cfg(windows)]
 use crate::rings::{Hint, Rings};
+#[cfg(windows)]
 use crate::taskbar;
 use crate::tray::{Shown, Tray};
+#[cfg(windows)]
 use crate::win;
-use aim_core::settings::{OverlaySettings, TaskbarSettings};
+#[cfg(windows)]
+use aim_core::settings::OverlaySettings;
+use aim_core::settings::TaskbarSettings;
 use gpui::App;
 use std::cell::RefCell;
 
 #[derive(Default)]
 pub struct Panels {
     tray: Option<Tray>,
+    // The overlay, the taskbar rings and their hint are Windows features for now.
+    #[cfg(windows)]
     overlay: Option<Overlay>,
+    #[cfg(windows)]
     rings: Option<Rings>,
     /// What the rings show, to make them again after the taskbar restarted.
+    #[cfg(windows)]
     ring_list: Vec<Ring>,
+    #[cfg(windows)]
     ring_settings: TaskbarSettings,
     /// The taskbar the rings were made for.
+    #[cfg(windows)]
     bar: Option<isize>,
+    #[cfg(windows)]
     hint: Option<Hint>,
 }
 
@@ -64,6 +81,7 @@ impl Panels {
 
     /// `anchor` moves the overlay back to its configured place. Without content
     /// it is removed.
+    #[cfg(windows)]
     pub fn show_overlay(&mut self, content: Option<overlay::Content>, settings: &OverlaySettings, anchor: bool) {
         let Some(content) = content else {
             self.overlay = None;
@@ -82,6 +100,7 @@ impl Panels {
     }
 
     /// An empty list removes the rings.
+    #[cfg(windows)]
     pub fn show_rings(&mut self, list: Vec<Ring>, settings: TaskbarSettings) {
         (self.ring_list, self.ring_settings) = (list, settings);
         if self.ring_list.is_empty() {
@@ -100,6 +119,7 @@ impl Panels {
         self.place_rings();
     }
 
+    #[cfg(windows)]
     fn make_rings(&mut self) {
         self.hint = None;
         self.bar = None;
@@ -115,6 +135,7 @@ impl Panels {
     }
 
     /// Keeps the rings on the taskbar. Cheap when nothing changed.
+    #[cfg(windows)]
     pub fn place_rings(&mut self) {
         if self.ring_list.is_empty() {
             return;
@@ -150,6 +171,7 @@ impl Panels {
 
     /// Shows the limits of a ring. `center` is the middle of the ring in logical
     /// pixels from the start of the first one.
+    #[cfg(windows)]
     pub fn show_hint(&mut self, name: &str, lines: &[Fact], dark: bool, center: f64) {
         let (Some(rings), Some(bar)) = (&self.rings, taskbar::visible()) else { return };
         if self.hint.is_none() {
@@ -165,6 +187,7 @@ impl Panels {
         }
     }
 
+    #[cfg(windows)]
     pub fn hide_hint(&mut self) {
         self.hint = None;
     }
@@ -173,4 +196,13 @@ impl Panels {
     pub fn close(&mut self) {
         *self = Panels::default();
     }
+}
+
+/// On Linux these features are not there yet; the shared code still calls them.
+#[cfg(unix)]
+impl Panels {
+    pub fn show_rings(&mut self, _list: Vec<Ring>, _settings: TaskbarSettings) {}
+
+    pub fn place_rings(&mut self) {}
+
 }

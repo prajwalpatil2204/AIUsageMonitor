@@ -67,7 +67,29 @@ pub fn default_secret_store(app_data_dir: &std::path::Path) -> Box<dyn SecretSto
     {
         Box::new(windows_dpapi::DpapiSecretStore::new(app_data_dir.join("secrets.dpapi")))
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        // The desktop keyring when one is running and unlocked; the encrypted file
+        // otherwise, and always as the fallback.
+        let primary = linux_keyring::KeyringStore::open().ok().map(|k| Box::new(k) as Box<dyn SecretStore>);
+        let fallback = match linux_file::LinuxSecretStore::open(&app_data_dir.join("secrets")) {
+            Ok(store) => Some(Box::new(store) as Box<dyn SecretStore>),
+            Err(e) => {
+                tracing::error!(error = %e, "the encrypted secret file could not be opened");
+                None
+            }
+        };
+        if primary.is_none() && fallback.is_none() {
+            // Without either, the keys would be lost on exit, so say so.
+            tracing::error!("no secret store could be opened; keys last this session only");
+            return Box::new(MemorySecretStore::new());
+        }
+        if primary.is_none() {
+            tracing::info!("no unlocked desktop keyring; saved keys use the encrypted file");
+        }
+        Box::new(linux_keyring::LayeredStore::new(primary, fallback))
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = app_data_dir;
         Box::new(MemorySecretStore::new())
@@ -99,6 +121,11 @@ pub fn migrate_legacy_secret_refs(store: &dyn SecretStore) -> crate::error::Resu
 pub fn secret_ref_for(provider_id: &str) -> String {
     format!("tokenpulse/{provider_id}")
 }
+
+#[cfg(unix)]
+pub mod linux_file;
+#[cfg(unix)]
+pub mod linux_keyring;
 
 #[cfg(windows)]
 pub mod windows_dpapi {

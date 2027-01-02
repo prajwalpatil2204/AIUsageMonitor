@@ -5,6 +5,8 @@
 //! collection. The dashboard window only exists while it is open, and the
 //! graphics card is only used then, which keeps memory low.
 
+#[cfg(not(windows))]
+mod linux_overlay;
 mod input;
 mod pages;
 mod panels;
@@ -17,6 +19,7 @@ mod widgets;
 use crate::backend::{self, ProviderDetail, ProviderInfo};
 use crate::format as f;
 use crate::overlay;
+#[cfg(windows)]
 use crate::rings;
 use crate::state::{monitor_status, run_collection, start_background_workers, AppState};
 use crate::tray;
@@ -55,6 +58,7 @@ const RELOAD_TICKS: u32 = 6;
 /// How often the rings follow changes of the taskbar that Windows does not announce.
 const RINGS_CHECK: Duration = Duration::from_secs(1);
 /// How long the pointer rests on a ring before the info box appears.
+#[cfg(windows)]
 const HINT_DELAY: Duration = Duration::from_millis(350);
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const NOTICE_TIME: Duration = Duration::from_secs(8);
@@ -106,6 +110,7 @@ fn request_toggle_overlay() {
 }
 
 /// Moves the rings to the free room on the taskbar. Can be called from any thread.
+#[cfg(windows)]
 fn request_place_rings() {
     post(|_, cx| panels::later(cx, |p| p.place_rings()));
 }
@@ -266,6 +271,7 @@ struct Ui {
     /// A newer version of the app.
     update: Option<String>,
     /// Provider under the pointer and the middle of its ring.
+    #[cfg(windows)]
     hovered: Option<(String, f64)>,
 
     loading: bool,
@@ -277,6 +283,7 @@ struct Ui {
     ticks: u32,
     // Timers. Dropping one stops it.
     rings_check: Option<Task<()>>,
+    #[cfg(windows)]
     hint_delay: Option<Task<()>>,
     notice_time: Option<Task<()>>,
     save: Option<Task<()>>,
@@ -307,6 +314,7 @@ impl Ui {
             tokens_today: HashMap::new(),
             pace: HashMap::new(),
             update: None,
+            #[cfg(windows)]
             hovered: None,
             loading: false,
             reload_again: false,
@@ -314,6 +322,7 @@ impl Ui {
             visit: 0,
             ticks: 0,
             rings_check: None,
+            #[cfg(windows)]
             hint_delay: None,
             notice_time: None,
             save: None,
@@ -335,7 +344,7 @@ impl Ui {
         })
         .detach();
         if !win::set_shortcut(self.settings.overlay.shortcut, request_toggle_overlay) {
-            tracing::warn!("another app uses the keys of the overlay");
+            tracing::warn!("the keys of the overlay could not be registered");
         }
         if let Some((page, section)) = page {
             self.view.section = section;
@@ -561,7 +570,13 @@ impl Ui {
                 scale: settings.scale,
             }
         });
+        #[cfg(windows)]
         panels::later(cx, move |p| p.show_overlay(content, &settings, anchor));
+        #[cfg(not(windows))]
+        {
+            let _ = anchor;
+            linux_overlay::show(cx, content);
+        }
     }
 
     // -------------------------------------------------------- taskbar rings
@@ -587,6 +602,7 @@ impl Ui {
         panels::later(cx, move |p| p.show_rings(list, settings));
     }
 
+    #[cfg(windows)]
     fn on_ring(&mut self, event: rings::Event, cx: &mut Context<Self>) {
         match event {
             rings::Event::Entered(id, center) => {
@@ -606,6 +622,7 @@ impl Ui {
     }
 
     /// Shows every limit of the provider under the pointer.
+    #[cfg(windows)]
     fn show_hint(&self, cx: &App) {
         let (Some((id, center)), Some(overview)) = (&self.hovered, &self.overview) else { return };
         let Some(block) = overview.providers.iter().find(|p| p.provider_id == *id) else { return };
@@ -656,6 +673,16 @@ impl Ui {
         self.close_main(cx);
         if !self.settings.close_to_tray {
             self.quit(cx);
+            return;
+        }
+        // On Linux the icon may be missing (GNOME without the AppIndicator extension).
+        // Then the app keeps running with no visible sign, so say so.
+        #[cfg(not(windows))]
+        if !tray::host_available() {
+            let _ = win::toast(
+                "TokenPulse is still running",
+                "This desktop shows no tray icon, so start TokenPulse again to open the dashboard.",
+            );
         }
     }
 
@@ -1130,6 +1157,9 @@ async fn open_window(ui: Entity<Ui>, cx: &mut AsyncApp) -> gpui::Result<(AnyWind
             ..Default::default()
         }),
         window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
+        // Linux: the app draws its own title bar, so the desktop does not add one.
+        #[cfg(not(windows))]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         ..Default::default()
     };
     let window = cx
@@ -1169,7 +1199,6 @@ fn caption(
     symbol: &'static str,
     area: WindowControlArea,
     t: &Theme,
-    action: fn(isize),
 ) -> Stateful<Div> {
     let close = matches!(area, WindowControlArea::Close);
     let hover: Hsla = if close { gpui::rgb(0xc42b1c).into() } else { t.hover() };
@@ -1184,12 +1213,35 @@ fn caption(
         .h_full()
         .text_color(t.ink)
         .hover(move |s| s.bg(hover).text_color(hover_ink))
-        .on_click(move |_, window, _| {
-            if let Some(handle) = win::handle_of(window) {
-                action(handle);
-            }
-        })
+        .on_click(move |_, window, cx| caption_action(area, window, cx))
         .child(icon(symbol, 10.))
+}
+
+/// Does what a caption button says. On Windows the system does the clicking and
+/// the window gets the same message as its close button, so the close rules apply.
+#[cfg(windows)]
+fn caption_action(area: WindowControlArea, window: &mut Window, _cx: &mut App) {
+    let Some(handle) = win::handle_of(window) else { return };
+    match area {
+        WindowControlArea::Min => win::minimize(handle),
+        WindowControlArea::Max => win::toggle_maximize(handle),
+        _ => win::close(handle),
+    }
+}
+
+/// On Linux the title bar is drawn by the app, so the app does the work itself.
+/// Closing follows the same rules as the close button of the window: the dashboard
+/// closes, and the app stays in the tray when that setting is on.
+#[cfg(not(windows))]
+fn caption_action(area: WindowControlArea, window: &mut Window, cx: &mut App) {
+    match area {
+        WindowControlArea::Min => window.minimize_window(),
+        WindowControlArea::Max => window.zoom_window(),
+        _ => {
+            with_ui(cx, |ui, cx| ui.on_closed(cx));
+            window.remove_window();
+        }
+    }
 }
 
 /// The heading that starts a group of pages in the sidebar.
@@ -1323,9 +1375,9 @@ impl Ui {
                     .child(img(logo()).flex_none().size(u(16.)))
                     .child(div().text_size(u(12.)).text_color(t.muted).child(aim_core::APP_NAME)),
             )
-            .child(caption("min", "\u{e921}", WindowControlArea::Min, t, win::minimize))
-            .child(caption("max", zoom, WindowControlArea::Max, t, win::toggle_maximize))
-            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t, win::close))
+            .child(caption("min", "\u{e921}", WindowControlArea::Min, t))
+            .child(caption("max", zoom, WindowControlArea::Max, t))
+            .child(caption("close", "\u{e8bb}", WindowControlArea::Close, t))
     }
 
     /// Moves the page by a part of what can be seen of it.
